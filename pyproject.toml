@@ -16,3 +16,5 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+# importlib mode prevents pytest from treating root __init__.py as a package
+importmode = "importlib"

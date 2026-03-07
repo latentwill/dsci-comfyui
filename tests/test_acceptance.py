@@ -50,7 +50,7 @@ class TestLoadEmbeddingAcceptance:
 
         pecv_path = make_emb_file(name="pecv_concept", method="pecv")
 
-        with pytest.raises(ValueError, match="dsci"):
+        with pytest.raises(ValueError, match="(?i)dsci"):
             KinamixLoadEmbedding.execute(embedding_file=pecv_path)
 
     def test_load_dropdown_only_shows_emb_files(self, tmp_emb_dir, make_emb_file):

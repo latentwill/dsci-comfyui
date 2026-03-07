@@ -1,7 +1,6 @@
 """Shared fixtures for kinamix-embeddings-comfyui tests."""
 
-import os
-import tempfile
+from __future__ import annotations
 
 import pytest
 import torch
@@ -31,7 +30,7 @@ def make_emb_file(tmp_emb_dir):
             "hidden_dim": hidden_dim,
             "tokens": token_values,
         }
-        path = os.path.join(tmp_emb_dir, f"{name}.emb")
+        path = str(tmp_emb_dir / f"{name}.emb")
         torch.save(payload, path)
         return path
 
@@ -42,6 +41,22 @@ def make_emb_file(tmp_emb_dir):
 def valid_emb_path(make_emb_file):
     """A valid DSCI .emb file with 4 tokens of dim 3584."""
     return make_emb_file(name="valid_concept", num_tokens=4)
+
+
+@pytest.fixture
+def make_embedding_dict():
+    """Factory fixture: creates an embedding dict as returned by load_embedding."""
+
+    def _make(
+        num_tokens: int = 4,
+        hidden_dim: int = 3584,
+        token_values: torch.Tensor | None = None,
+    ) -> dict:
+        if token_values is None:
+            token_values = torch.randn(num_tokens, hidden_dim)
+        return {"tokens": token_values, "method": "dsci", "name": "test_concept"}
+
+    return _make
 
 
 @pytest.fixture
