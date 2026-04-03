@@ -81,18 +81,24 @@ class KinamixApplyEmbedding:
 
 
 class KinamixDFG:
-    """Decomposed Flow Guidance — split into positive (text+concept) and negative.
+    """Decomposed Flow Guidance — apply concept with independent concept_scale.
 
-    Takes text conditioning + embedding and outputs both:
-    - positive: text with concept tokens injected (scaled by strength)
-    - negative: text-only baseline, or custom negative prompt if provided
+    Computes the concept direction in conditioning space and applies it
+    at a controllable scale, independent of KSampler's cfg:
 
-    Wire positive → KSampler positive, negative → KSampler negative.
-    KSampler cfg_scale acts as concept_scale (try 2.0-4.0, sweet spot 3.5).
+        output = text_cond + concept_scale * (text_plus_concept - text_cond)
 
-    Optional negative_conditioning: provide a separate CLIP Encode with your
-    negative prompt. If not connected, uses the original text conditioning
-    (standard DFG decomposition).
+    concept_scale controls ONLY concept strength. KSampler cfg controls
+    text guidance as normal. Two independent knobs.
+
+    concept_scale=0.0  → no concept (same as text-only)
+    concept_scale=0.01 → subtle concept influence (cinematic)
+    concept_scale=0.05 → moderate concept
+    concept_scale=1.0  → full concept injection
+    concept_scale>1.0  → amplified concept (extrapolation)
+
+    Outputs: positive conditioning (wire to KSampler positive) and
+    negative (wire to KSampler negative for text coherence).
     """
 
     CATEGORY = "Kinamix/Embeddings"
@@ -106,12 +112,12 @@ class KinamixDFG:
             "required": {
                 "conditioning": ("CONDITIONING",),
                 "embedding": ("KINAMIX_EMBEDDING",),
-                "strength": ("FLOAT", {
-                    "default": 1.0,
+                "concept_scale": ("FLOAT", {
+                    "default": 0.03,
                     "min": 0.0,
-                    "max": 2.0,
-                    "step": 0.05,
-                    "round": 0.01,
+                    "max": 5.0,
+                    "step": 0.005,
+                    "round": 0.001,
                 }),
             },
             "optional": {
@@ -119,14 +125,48 @@ class KinamixDFG:
             },
         }
 
-    def execute(self, conditioning, embedding, strength, negative_conditioning=None):
-        # Positive = text + concept tokens
-        positive = apply_embedding(conditioning, embedding, strength)
-        # Negative = custom negative prompt if provided, otherwise text-only baseline
+    def execute(self, conditioning, embedding, concept_scale, negative_conditioning=None):
+        import torch
+
+        num_concept = embedding["tokens"].shape[0]
+        print(f"[Kinamix DFG] concept_scale={concept_scale:.3f}, tokens={num_concept}")
+
+        positive = copy.deepcopy(conditioning)
+
+        for i, (cond_tensor, metadata) in enumerate(positive):
+            # Build text+concept (full strength tokens appended)
+            tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+            tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
+            text_plus_concept = torch.cat([cond_tensor, tokens], dim=1)
+
+            # Build text-only (zero-padded to same seq length)
+            padding = torch.zeros_like(tokens)
+            text_only = torch.cat([cond_tensor, padding], dim=1)
+
+            # DFG: apply concept_scale to the concept direction only
+            positive_cond = text_only + concept_scale * (text_plus_concept - text_only)
+
+            concept_dir_norm = (text_plus_concept - text_only).norm().item()
+            print(f"[Kinamix DFG]   cond[{i}]: {list(cond_tensor.shape)} → {list(positive_cond.shape)}, "
+                  f"concept_direction_norm={concept_dir_norm:.4f}, "
+                  f"applied_norm={concept_dir_norm * concept_scale:.4f}")
+
+            # Extend attention masks if present
+            for mask_key in ("cross_attn_mask", "encoder_hidden_states_mask"):
+                if mask_key in metadata:
+                    mask = metadata[mask_key]
+                    ones = torch.ones(mask.shape[0], num_concept,
+                                     dtype=mask.dtype, device=mask.device)
+                    metadata[mask_key] = torch.cat([mask, ones], dim=1)
+
+            positive[i] = (positive_cond, metadata)
+
+        # Negative: custom negative prompt or text-only baseline
         if negative_conditioning is not None:
             negative = copy.deepcopy(negative_conditioning)
         else:
             negative = copy.deepcopy(conditioning)
+
         return (positive, negative)
 
 
