@@ -52,7 +52,13 @@ class KinamixLoadEmbedding:
 
 
 class KinamixApplyEmbedding:
-    """Apply a loaded Kinamix DSCI concept embedding to conditioning."""
+    """Apply a loaded Kinamix DSCI concept embedding to conditioning.
+
+    Strength uses DFG-style interpolation in conditioning space:
+        output = text + strength * (text_plus_concept - text)
+
+    This gives smooth control — strength is NOT binary like magnitude scaling.
+    """
 
     CATEGORY = "Kinamix/Embeddings"
     FUNCTION = "execute"
@@ -66,11 +72,11 @@ class KinamixApplyEmbedding:
                 "conditioning": ("CONDITIONING",),
                 "embedding": ("KINAMIX_EMBEDDING",),
                 "strength": ("FLOAT", {
-                    "default": 1.0,
+                    "default": 0.03,
                     "min": 0.0,
-                    "max": 2.0,
-                    "step": 0.05,
-                    "round": 0.01,
+                    "max": 5.0,
+                    "step": 0.005,
+                    "round": 0.001,
                 }),
             }
         }
@@ -88,14 +94,14 @@ class KinamixDFG:
 
         output = text_cond + concept_scale * (text_plus_concept - text_cond)
 
-    concept_scale controls ONLY concept strength. KSampler cfg controls
+    strength controls ONLY concept influence. KSampler cfg controls
     text guidance as normal. Two independent knobs.
 
-    concept_scale=0.0  → no concept (same as text-only)
-    concept_scale=0.01 → subtle concept influence (cinematic)
-    concept_scale=0.05 → moderate concept
-    concept_scale=1.0  → full concept injection
-    concept_scale>1.0  → amplified concept (extrapolation)
+    strength=0.0  → no concept (same as text-only)
+    strength=0.01 → subtle concept influence (cinematic)
+    strength=0.05 → moderate concept
+    strength=1.0  → full concept injection
+    strength>1.0  → amplified concept (extrapolation)
 
     Outputs: positive conditioning (wire to KSampler positive) and
     negative (wire to KSampler negative for text coherence).
@@ -112,7 +118,7 @@ class KinamixDFG:
             "required": {
                 "conditioning": ("CONDITIONING",),
                 "embedding": ("KINAMIX_EMBEDDING",),
-                "concept_scale": ("FLOAT", {
+                "strength": ("FLOAT", {
                     "default": 0.03,
                     "min": 0.0,
                     "max": 5.0,
@@ -125,11 +131,11 @@ class KinamixDFG:
             },
         }
 
-    def execute(self, conditioning, embedding, concept_scale, negative_conditioning=None):
+    def execute(self, conditioning, embedding, strength, negative_conditioning=None):
         import torch
 
         num_concept = embedding["tokens"].shape[0]
-        print(f"[Kinamix DFG] concept_scale={concept_scale:.3f}, tokens={num_concept}")
+        print(f"[Kinamix DFG] strength={strength:.3f}, tokens={num_concept}")
 
         positive = copy.deepcopy(conditioning)
 
@@ -143,13 +149,13 @@ class KinamixDFG:
             padding = torch.zeros_like(tokens)
             text_only = torch.cat([cond_tensor, padding], dim=1)
 
-            # DFG: apply concept_scale to the concept direction only
-            positive_cond = text_only + concept_scale * (text_plus_concept - text_only)
+            # DFG: apply strength to the concept direction only
+            positive_cond = text_only + strength * (text_plus_concept - text_only)
 
             concept_dir_norm = (text_plus_concept - text_only).norm().item()
             print(f"[Kinamix DFG]   cond[{i}]: {list(cond_tensor.shape)} → {list(positive_cond.shape)}, "
                   f"concept_direction_norm={concept_dir_norm:.4f}, "
-                  f"applied_norm={concept_dir_norm * concept_scale:.4f}")
+                  f"applied_norm={concept_dir_norm * strength:.4f}")
 
             # Extend attention masks if present
             for mask_key in ("cross_attn_mask", "encoder_hidden_states_mask"):
@@ -192,25 +198,25 @@ class KinamixMultiEmbedding:
                 "conditioning": ("CONDITIONING",),
                 "embedding_1": (options,),
                 "strength_1": ("FLOAT", {
-                    "default": 1.0, "min": 0.0, "max": 2.0,
-                    "step": 0.05, "round": 0.01,
+                    "default": 0.03, "min": 0.0, "max": 5.0,
+                    "step": 0.005, "round": 0.001,
                 }),
             },
             "optional": {
                 "embedding_2": (options,),
                 "strength_2": ("FLOAT", {
-                    "default": 1.0, "min": 0.0, "max": 2.0,
-                    "step": 0.05, "round": 0.01,
+                    "default": 0.03, "min": 0.0, "max": 5.0,
+                    "step": 0.005, "round": 0.001,
                 }),
                 "embedding_3": (options,),
                 "strength_3": ("FLOAT", {
-                    "default": 1.0, "min": 0.0, "max": 2.0,
-                    "step": 0.05, "round": 0.01,
+                    "default": 0.03, "min": 0.0, "max": 5.0,
+                    "step": 0.005, "round": 0.001,
                 }),
                 "embedding_4": (options,),
                 "strength_4": ("FLOAT", {
-                    "default": 1.0, "min": 0.0, "max": 2.0,
-                    "step": 0.05, "round": 0.01,
+                    "default": 0.03, "min": 0.0, "max": 5.0,
+                    "step": 0.005, "round": 0.001,
                 }),
             }
         }
