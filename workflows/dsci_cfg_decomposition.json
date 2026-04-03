@@ -1,0 +1,164 @@
+{
+  "last_node_id": 10,
+  "last_link_id": 11,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "CheckpointLoaderSimple",
+      "pos": [0, 0],
+      "size": [315, 98],
+      "properties": {"Node name for S&R": "CheckpointLoaderSimple"},
+      "widgets_values": ["qwen_image_fp8_e4m3fn.safetensors"],
+      "outputs": [
+        {"name": "MODEL", "type": "MODEL", "links": [1], "slot_index": 0},
+        {"name": "CLIP", "type": "CLIP", "links": [2, 3], "slot_index": 1},
+        {"name": "VAE", "type": "VAE", "links": [4], "slot_index": 2}
+      ]
+    },
+    {
+      "id": 2,
+      "type": "CLIPTextEncode",
+      "pos": [400, -100],
+      "size": [400, 200],
+      "title": "Text Only (NEGATIVE = text baseline)",
+      "color": "#322",
+      "bgcolor": "#533",
+      "properties": {"Node name for S&R": "CLIPTextEncode"},
+      "widgets_values": ["A portrait of a woman in a garden with flowers"],
+      "inputs": [
+        {"name": "clip", "type": "CLIP", "link": 2}
+      ],
+      "outputs": [
+        {"name": "CONDITIONING", "type": "CONDITIONING", "links": [5], "slot_index": 0}
+      ]
+    },
+    {
+      "id": 3,
+      "type": "CLIPTextEncode",
+      "pos": [400, 150],
+      "size": [400, 200],
+      "title": "Text + Concept (POSITIVE = with embedding)",
+      "color": "#232",
+      "bgcolor": "#353",
+      "properties": {"Node name for S&R": "CLIPTextEncode"},
+      "widgets_values": ["A portrait of a woman in a garden with flowers"],
+      "inputs": [
+        {"name": "clip", "type": "CLIP", "link": 3}
+      ],
+      "outputs": [
+        {"name": "CONDITIONING", "type": "CONDITIONING", "links": [6], "slot_index": 0}
+      ]
+    },
+    {
+      "id": 4,
+      "type": "KinamixLoadEmbedding",
+      "pos": [400, 400],
+      "size": [315, 58],
+      "properties": {"Node name for S&R": "KinamixLoadEmbedding"},
+      "widgets_values": ["vanilla_3000.safetensors"],
+      "outputs": [
+        {"name": "embedding", "type": "KINAMIX_EMBEDDING", "links": [7], "slot_index": 0}
+      ]
+    },
+    {
+      "id": 5,
+      "type": "KinamixApplyEmbedding",
+      "pos": [850, 150],
+      "size": [315, 98],
+      "properties": {"Node name for S&R": "KinamixApplyEmbedding"},
+      "widgets_values": [1.0],
+      "inputs": [
+        {"name": "conditioning", "type": "CONDITIONING", "link": 6},
+        {"name": "embedding", "type": "KINAMIX_EMBEDDING", "link": 7},
+        {"name": "strength", "type": "FLOAT", "widget": {"name": "strength"}}
+      ],
+      "outputs": [
+        {"name": "conditioning", "type": "CONDITIONING", "links": [8], "slot_index": 0}
+      ]
+    },
+    {
+      "id": 6,
+      "type": "EmptyLatentImage",
+      "pos": [850, 400],
+      "size": [315, 106],
+      "properties": {"Node name for S&R": "EmptyLatentImage"},
+      "widgets_values": [1024, 1024, 1],
+      "outputs": [
+        {"name": "LATENT", "type": "LATENT", "links": [9], "slot_index": 0}
+      ]
+    },
+    {
+      "id": 7,
+      "type": "KSampler",
+      "pos": [1250, 0],
+      "size": [315, 474],
+      "title": "KSampler (cfg = concept_scale)",
+      "properties": {"Node name for S&R": "KSampler"},
+      "widgets_values": [42, "fixed", 30, 3.5, "euler", "simple", 1.0],
+      "inputs": [
+        {"name": "model", "type": "MODEL", "link": 1},
+        {"name": "positive", "type": "CONDITIONING", "link": 8},
+        {"name": "negative", "type": "CONDITIONING", "link": 5},
+        {"name": "latent_image", "type": "LATENT", "link": 9}
+      ],
+      "outputs": [
+        {"name": "LATENT", "type": "LATENT", "links": [10], "slot_index": 0}
+      ]
+    },
+    {
+      "id": 8,
+      "type": "VAEDecode",
+      "pos": [1650, 0],
+      "size": [210, 46],
+      "properties": {"Node name for S&R": "VAEDecode"},
+      "inputs": [
+        {"name": "samples", "type": "LATENT", "link": 10},
+        {"name": "vae", "type": "VAE", "link": 4}
+      ],
+      "outputs": [
+        {"name": "IMAGE", "type": "IMAGE", "links": [11], "slot_index": 0}
+      ]
+    },
+    {
+      "id": 9,
+      "type": "SaveImage",
+      "pos": [1650, 100],
+      "size": [315, 270],
+      "properties": {"Node name for S&R": "SaveImage"},
+      "widgets_values": ["kinamix_dsci"],
+      "inputs": [
+        {"name": "images", "type": "IMAGE", "link": 11}
+      ],
+      "is_output": true
+    }
+  ],
+  "links": [
+    [1, 1, 0, 7, 0, "MODEL"],
+    [2, 1, 1, 2, 0, "CLIP"],
+    [3, 1, 1, 3, 0, "CLIP"],
+    [4, 1, 2, 8, 1, "VAE"],
+    [5, 2, 0, 7, 2, "CONDITIONING"],
+    [6, 3, 0, 5, 0, "CONDITIONING"],
+    [7, 4, 0, 5, 1, "KINAMIX_EMBEDDING"],
+    [8, 5, 0, 7, 1, "CONDITIONING"],
+    [9, 6, 0, 7, 3, "LATENT"],
+    [10, 7, 0, 8, 0, "LATENT"],
+    [11, 8, 0, 9, 0, "IMAGE"]
+  ],
+  "groups": [
+    {
+      "title": "CFG DECOMPOSITION: text-only → negative, text+concept → positive, cfg = concept_scale",
+      "bounding": [-50, -200, 2100, 700],
+      "color": "#3f789e"
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {"scale": 0.8, "offset": [50, 200]},
+    "info": {
+      "name": "DSCI CFG Decomposition — Kinamix",
+      "description": "Kinamix DSCI concept embedding with CFG decomposition inference.\n\nIMPORTANT: Both CLIP Encode nodes must have the SAME prompt.\n- Negative = text-only conditioning (baseline)\n- Positive = text + concept tokens (via Apply Kinamix Embedding)\n- cfg_scale on KSampler = concept_scale (try 2.0-4.0, sweet spot 3.5)\n- Strength on Apply controls token magnitude (keep at 1.0)\n\nModel: Qwen-Image fp8 (qwen_image_fp8_e4m3fn.safetensors)\nSampler: euler / simple / 30 steps\nResolution: 1024x1024 (Qwen-Image native)"
+    }
+  },
+  "version": 0.4
+}
