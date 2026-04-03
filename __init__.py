@@ -5,6 +5,10 @@ from .nodes import (
     KinamixApplyEmbedding,
     KinamixDFG,
     KinamixMultiEmbedding,
+    KinamixSlerp,
+    KinamixOrtho,
+    KinamixVOnlyApply,
+    KinamixVOnlyPatch,
 )
 
 NODE_CLASS_MAPPINGS = {
@@ -12,6 +16,10 @@ NODE_CLASS_MAPPINGS = {
     "KinamixApplyEmbedding": KinamixApplyEmbedding,
     "KinamixDFG": KinamixDFG,
     "KinamixMultiEmbedding": KinamixMultiEmbedding,
+    "KinamixSlerp": KinamixSlerp,
+    "KinamixOrtho": KinamixOrtho,
+    "KinamixVOnlyApply": KinamixVOnlyApply,
+    "KinamixVOnlyPatch": KinamixVOnlyPatch,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -19,6 +27,10 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "KinamixApplyEmbedding": "Apply Kinamix Embedding",
     "KinamixDFG": "Kinamix DFG",
     "KinamixMultiEmbedding": "Kinamix Multi Embedding",
+    "KinamixSlerp": "Kinamix SLERP",
+    "KinamixOrtho": "Kinamix Ortho",
+    "KinamixVOnlyApply": "Kinamix V-Only Apply",
+    "KinamixVOnlyPatch": "Kinamix V-Only Patch",
 }
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]

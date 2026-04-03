@@ -135,7 +135,21 @@ class KinamixDFG:
         import torch
 
         num_concept = embedding["tokens"].shape[0]
-        print(f"[Kinamix DFG] strength={strength:.3f}, tokens={num_concept}")
+        emb_dim = embedding["tokens"].shape[-1]
+        encoder = embedding.get("encoder", "unknown")
+
+        # Validate dim match
+        if conditioning:
+            cond_dim = conditioning[0][0].shape[-1]
+            if emb_dim != cond_dim:
+                raise ValueError(
+                    f"Embedding dim {emb_dim} ({encoder}) doesn't match "
+                    f"conditioning dim {cond_dim} — this embedding was "
+                    f"trained for a different encoder"
+                )
+
+        print(f"[Kinamix DFG] strength={strength:.3f}, tokens={num_concept}, "
+              f"dim={emb_dim}, encoder={encoder}")
 
         positive = copy.deepcopy(conditioning)
 
@@ -238,3 +252,167 @@ class KinamixMultiEmbedding:
             embedding = load_embedding(full_path)
             result = apply_embedding(result, embedding, strength)
         return (result,)
+
+
+class KinamixSlerp:
+    """Spherical interpolation — smooth concept strength via angular rotation.
+
+    Interpolates concept tokens on the hypersphere between the text mean
+    direction and the trained concept direction. Preserves embedding norm,
+    giving perceptually uniform strength response.
+
+    strength=0.0  → concept positions = text mean (no concept)
+    strength=0.5  → midpoint on great circle
+    strength=1.0  → original trained concept tokens
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 0.5,
+                    "min": 0.0,
+                    "max": 1.0,
+                    "step": 0.05,
+                    "round": 0.01,
+                }),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength):
+        from .scaling import apply_slerp
+        result = apply_slerp(conditioning, embedding, strength)
+        return (result,)
+
+
+class KinamixOrtho:
+    """Orthogonal projection — isolate and scale concept's unique contribution.
+
+    Decomposes concept tokens into parallel (shared with text) and perpendicular
+    (concept-unique) components. Scales only the perpendicular part, giving
+    precise control over what the concept adds beyond text.
+
+    strength=0.0  → concept positions = text mean (no unique contribution)
+    strength=0.5  → half the concept's unique signal
+    strength=1.0  → text mean + full perpendicular component
+    strength>1.0  → amplified unique component (extrapolation)
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 1.0,
+                    "min": 0.0,
+                    "max": 5.0,
+                    "step": 0.05,
+                    "round": 0.01,
+                }),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength):
+        from .scaling import apply_ortho
+        result = apply_ortho(conditioning, embedding, strength)
+        return (result,)
+
+
+class KinamixVOnlyApply:
+    """V-Only Apply — prepare concept embedding for model patch.
+
+    Appends concept tokens at full strength and stores V-Only parameters
+    in conditioning metadata. Must be paired with Kinamix V-Only Patch
+    on the model pathway for the strength to take effect.
+
+    Without the model patch, concept tokens are at full strength.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 0.5,
+                    "min": 0.0,
+                    "max": 1.0,
+                    "step": 0.05,
+                    "round": 0.01,
+                }),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength):
+        from .scaling import prepare_v_only
+        result = prepare_v_only(conditioning, embedding, strength)
+        return (result,)
+
+
+class KinamixVOnlyPatch:
+    """V-Only Model Patch — perfectly linear concept strength via attention.
+
+    Patches the model's cross-attention layers so concept tokens' K vectors
+    are zeroed (text-only routing) and V vectors are scaled by strength.
+    Since V blending is post-softmax, strength maps 1:1 to output.
+
+    Requires conditioning prepared by Kinamix V-Only Apply.
+    Same topology as IP-Adapter — patches MODEL, compatible with any KSampler.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("MODEL",)
+    RETURN_NAMES = ("model",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "conditioning": ("CONDITIONING",),
+            }
+        }
+
+    def execute(self, model, conditioning):
+        from .scaling import make_v_only_attn_patch
+
+        # Read V-Only params from conditioning metadata
+        _, metadata = conditioning[0]
+        num_concept = metadata.get("kinamix_num_concept", 0)
+        strength = metadata.get("kinamix_v_only_strength", 1.0)
+
+        if num_concept == 0:
+            print("[Kinamix V-Only Patch] Warning: no concept tokens found in conditioning. "
+                  "Make sure to use Kinamix V-Only Apply first.")
+            return (model,)
+
+        print(f"[Kinamix V-Only Patch] Patching attention: {num_concept} concept tokens, "
+              f"strength={strength:.3f}")
+
+        patched = model.clone()
+        patch_fn = make_v_only_attn_patch(num_concept, strength)
+        patched.set_model_attn2_patch(patch_fn)
+
+        return (patched,)
