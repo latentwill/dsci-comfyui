@@ -10,11 +10,8 @@ try:
     from comfy_api.latest import ComfyExtension
     import folder_paths
 
-    # Register model folder immediately on import (needed for both V1 and V3)
-    folder_paths.add_model_folder_path(
-        "kinamix_embeddings",
-        os.path.join(folder_paths.models_dir, "kinamix_embeddings"),
-    )
+    # Use ComfyUI's built-in embeddings folder (models/embeddings/)
+    # No custom folder registration needed — folder_paths already knows "embeddings"
 except ImportError:
     # Standalone/test mode — ComfyUI not available
     ComfyExtension = object
