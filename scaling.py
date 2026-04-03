@@ -170,3 +170,67 @@ def apply_ortho(
         result[i] = (combined, metadata)
 
     return result
+
+
+def prepare_v_only(
+    conditioning: list,
+    embedding: dict,
+    strength: float,
+) -> list:
+    """Prepare conditioning for V-Only model patch.
+
+    Appends concept tokens at FULL strength (no scaling here — the model
+    patch handles V blending). Stores metadata the patch needs:
+        kinamix_num_concept: int — number of concept token positions
+        kinamix_v_only_strength: float — strength for V interpolation
+
+    Must be paired with KinamixVOnlyPatch on the model pathway.
+    """
+    _validate_dims(conditioning, embedding)
+
+    result = copy.deepcopy(conditioning)
+    num_concept = embedding["tokens"].shape[0]
+
+    for i, (cond_tensor, metadata) in enumerate(result):
+        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
+
+        combined = torch.cat([cond_tensor, tokens], dim=1)
+
+        metadata["kinamix_num_concept"] = num_concept
+        metadata["kinamix_v_only_strength"] = strength
+
+        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
+        result[i] = (combined, metadata)
+
+    return result
+
+
+def make_v_only_attn_patch(num_concept: int, strength: float):
+    """Create an attention patch function for V-Only concept scaling.
+
+    Returns a function compatible with ComfyUI's model.set_model_attn2_patch().
+    The patch:
+      1. Zeros concept K vectors → softmax routes based on text only
+      2. Scales concept V vectors by strength → linear concept contribution
+
+    Args:
+        num_concept: Number of concept token positions at end of sequence
+        strength: V scaling factor (0.0 = no concept, 1.0 = full concept)
+
+    Returns:
+        Callable(q, k, v, extra_options) → (q, k, v)
+    """
+    def patch(q, k, v, extra_options):
+        k = k.clone()
+        v = v.clone()
+
+        # Zero concept keys → text-equivalent routing (uniform attention)
+        k[:, -num_concept:, :] = 0
+
+        # Scale concept values
+        v[:, -num_concept:, :] *= strength
+
+        return (q, k, v)
+
+    return patch
