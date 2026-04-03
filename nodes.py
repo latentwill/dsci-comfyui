@@ -16,7 +16,7 @@ from .embedding import apply_embedding, load_embedding
 
 
 class KinamixLoadEmbedding:
-    """Load a trained Kinamix DSCI concept embedding from a .emb file."""
+    """Load a trained Kinamix DSCI concept embedding."""
 
     CATEGORY = "Kinamix/Embeddings"
     FUNCTION = "execute"
@@ -24,14 +24,17 @@ class KinamixLoadEmbedding:
     RETURN_NAMES = ("embedding",)
 
     @classmethod
-    def INPUT_TYPES(cls):
+    def INPUT_TYPES(s):
+        file_list = folder_paths.get_filename_list("embeddings")
         return {
             "required": {
-                "embedding_file": (folder_paths.get_filename_list("embeddings"),),
+                "embedding_file": (file_list if file_list else ["none"],),
             }
         }
 
     def execute(self, embedding_file):
+        if embedding_file == "none":
+            raise ValueError("No embedding files found in models/embeddings/")
         full_path = folder_paths.get_full_path("embeddings", embedding_file)
         result = load_embedding(full_path)
         return (result,)
@@ -46,7 +49,7 @@ class KinamixApplyEmbedding:
     RETURN_NAMES = ("conditioning",)
 
     @classmethod
-    def INPUT_TYPES(cls):
+    def INPUT_TYPES(s):
         return {
             "required": {
                 "conditioning": ("CONDITIONING",),
