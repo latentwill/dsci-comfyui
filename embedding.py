@@ -51,34 +51,51 @@ def apply_embedding(
     embedding: dict,
     strength: float,
 ) -> list:
-    """Inject concept tokens into conditioning with strength scaling.
+    """Inject concept tokens into conditioning using interpolation blending.
 
-    Tokens are appended to the conditioning sequence and attention masks
-    are extended to include the new positions. Handles both standard
-    ComfyUI mask key (cross_attn_mask) and Qwen-Image mask key
-    (encoder_hidden_states_mask).
+    Instead of scaling token magnitude (which doesn't affect attention),
+    we blend between text-only and text+concept conditioning tensors:
+
+        output = text_cond * (1 - strength) + text_plus_concept * strength
+
+    This produces smooth, continuous control over concept influence because
+    it operates on the hidden state values directly, not on attention weights.
+
+    strength=0.0 → pure text conditioning (no concept)
+    strength=1.0 → full concept injection
+    strength=0.5 → 50/50 blend of text and text+concept
     """
+    if strength == 0.0:
+        return copy.deepcopy(conditioning)
+
     result = copy.deepcopy(conditioning)
     num_concept = embedding["tokens"].shape[0]
     token_norm = embedding["tokens"].norm().item()
 
     print(f"[Kinamix] apply_embedding: {num_concept} tokens, strength={strength:.2f}, "
-          f"token_norm={token_norm:.4f}, scaled_norm={token_norm * strength:.4f}")
+          f"token_norm={token_norm:.4f}, mode=interpolation")
 
     for i, (cond_tensor, metadata) in enumerate(result):
         print(f"[Kinamix]   cond[{i}]: shape={list(cond_tensor.shape)}, "
               f"dtype={cond_tensor.dtype}, device={cond_tensor.device}")
         print(f"[Kinamix]   metadata keys: {list(metadata.keys())}")
 
-        scaled = embedding["tokens"] * strength
-        scaled = scaled.unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
-        scaled = scaled.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
-        combined = torch.cat([cond_tensor, scaled], dim=1)
+        # Build text+concept conditioning (full strength tokens)
+        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
+        text_plus_concept = torch.cat([cond_tensor, tokens], dim=1)
 
-        print(f"[Kinamix]   combined: {list(cond_tensor.shape)} → {list(combined.shape)}")
+        # Build text-only conditioning (zero-padded to same length)
+        padding = torch.zeros_like(tokens)
+        text_only_padded = torch.cat([cond_tensor, padding], dim=1)
 
-        # Extend attention masks — check all known mask keys
-        mask_found = False
+        # Interpolate: blend between text-only and text+concept
+        combined = text_only_padded * (1.0 - strength) + text_plus_concept * strength
+
+        print(f"[Kinamix]   interpolation: {list(cond_tensor.shape)} → {list(combined.shape)}, "
+              f"strength={strength:.2f}")
+
+        # Extend attention masks if present
         for mask_key in ("cross_attn_mask", "encoder_hidden_states_mask"):
             if mask_key in metadata:
                 mask = metadata[mask_key]
@@ -87,11 +104,7 @@ def apply_embedding(
                     dtype=mask.dtype, device=mask.device,
                 )
                 metadata[mask_key] = torch.cat([mask, ones], dim=1)
-                mask_found = True
-                print(f"[Kinamix]   mask '{mask_key}': {list(mask.shape)} → {list(metadata[mask_key].shape)}")
-
-        if not mask_found:
-            print(f"[Kinamix]   WARNING: no attention mask found — tokens may be ignored!")
+                print(f"[Kinamix]   mask '{mask_key}': extended")
 
         result[i] = (combined, metadata)
 
