@@ -1,7 +1,5 @@
 """ComfyUI custom nodes for Kinamix DSCI concept embeddings."""
 
-import folder_paths
-
 from .nodes import KinamixLoadEmbedding, KinamixApplyEmbedding
 
 NODE_CLASS_MAPPINGS = {
