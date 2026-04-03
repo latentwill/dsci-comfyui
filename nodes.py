@@ -27,12 +27,12 @@ class KinamixLoadEmbedding:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "embedding_file": (folder_paths.get_filename_list("embeddings"),),
+                "embedding_file": (folder_paths.get_filename_list("kinamix_embeddings"),),
             }
         }
 
     def execute(self, embedding_file):
-        full_path = folder_paths.get_full_path("embeddings", embedding_file)
+        full_path = folder_paths.get_full_path("kinamix_embeddings", embedding_file)
         result = load_embedding(full_path)
         return (result,)
 
