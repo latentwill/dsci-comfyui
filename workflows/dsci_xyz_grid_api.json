@@ -1,0 +1,153 @@
+{
+  "10": {
+    "class_type": "StringOutputList",
+    "inputs": {
+      "separator": "\n",
+      "values": "vanilla_12k.pt\nvanilla_12k_step8000.pt\nvanilla_12k_step10000.pt"
+    },
+    "_meta": { "title": "Embedding Files (rows)" }
+  },
+  "11": {
+    "class_type": "NumberOutputList",
+    "inputs": {
+      "start": 0.5,
+      "stop": 2.0,
+      "num": 4,
+      "endpoint": true
+    },
+    "_meta": { "title": "Strength Values (columns)" }
+  },
+  "12": {
+    "class_type": "NumberOutputList",
+    "inputs": {
+      "start": 2.0,
+      "stop": 5.0,
+      "num": 3,
+      "endpoint": true
+    },
+    "_meta": { "title": "CFG Values (sub-images per cell)" }
+  },
+  "13": {
+    "class_type": "CombineOutputLists",
+    "inputs": {
+      "list_a": ["10", 0],
+      "list_b": ["11", 1],
+      "list_c": ["12", 1]
+    },
+    "_meta": { "title": "Cartesian Product (emb × strength × cfg)" }
+  },
+  "1": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": {
+      "ckpt_name": "qwen_image_fp8_e4m3fn.safetensors"
+    },
+    "_meta": { "title": "Load Checkpoint" }
+  },
+  "2": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "A portrait of a woman in a garden with flowers",
+      "clip": ["1", 1]
+    },
+    "_meta": { "title": "Text Only (NEGATIVE = text baseline)" }
+  },
+  "3": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "A portrait of a woman in a garden with flowers",
+      "clip": ["1", 1]
+    },
+    "_meta": { "title": "Text + Concept (POSITIVE = with embedding)" }
+  },
+  "4": {
+    "class_type": "KinamixLoadEmbedding",
+    "inputs": {
+      "embedding_file": "vanilla_12k.pt",
+      "embedding_file_override": ["13", 0]
+    },
+    "_meta": { "title": "Load Kinamix Embedding (from list)" }
+  },
+  "5": {
+    "class_type": "KinamixApplyEmbedding",
+    "inputs": {
+      "conditioning": ["3", 0],
+      "embedding": ["4", 0],
+      "strength": ["13", 1]
+    },
+    "_meta": { "title": "Apply Kinamix Embedding (strength from list)" }
+  },
+  "6": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": 1024,
+      "height": 1024,
+      "batch_size": 1
+    },
+    "_meta": { "title": "Empty Latent Image" }
+  },
+  "7": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["1", 0],
+      "positive": ["5", 0],
+      "negative": ["2", 0],
+      "latent_image": ["6", 0],
+      "seed": 42,
+      "control_after_generate": "fixed",
+      "steps": 30,
+      "cfg": ["13", 2],
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0
+    },
+    "_meta": { "title": "KSampler (cfg from list)" }
+  },
+  "8": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["7", 0],
+      "vae": ["1", 2]
+    },
+    "_meta": { "title": "VAE Decode" }
+  },
+  "20": {
+    "class_type": "FormattedString",
+    "inputs": {
+      "fstring": "{a}\nstr={b:.2f}\ncfg={c:.1f}",
+      "a": ["13", 0],
+      "b": ["13", 1],
+      "c": ["13", 2]
+    },
+    "_meta": { "title": "Cell Label (for SaveImage prefix)" }
+  },
+  "21": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": ["8", 0],
+      "filename_prefix": ["20", 0]
+    },
+    "_meta": { "title": "Save Individual Images" }
+  },
+  "30": {
+    "class_type": "XyzGridPlot",
+    "inputs": {
+      "images": ["8", 0],
+      "row_labels": ["10", 0],
+      "col_labels": ["11", 2],
+      "gap": 4,
+      "font_size": 32.0,
+      "row_label_orientation": "horizontal",
+      "order": true,
+      "output_is_list": false
+    },
+    "_meta": { "title": "XY Grid (rows=embedding, cols=strength, sub=cfg)" }
+  },
+  "31": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": ["30", 0],
+      "filename_prefix": "kinamix_xyz_grid"
+    },
+    "_meta": { "title": "Save Grid Image" }
+  }
+}
