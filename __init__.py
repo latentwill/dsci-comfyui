@@ -10,7 +10,7 @@ except ImportError:
     ComfyExtension = object
     folder_paths = None
 
-from nodes import KinamixApplyEmbedding, KinamixLoadEmbedding
+from .nodes import KinamixApplyEmbedding, KinamixLoadEmbedding
 
 
 class KinamixExtension(ComfyExtension):

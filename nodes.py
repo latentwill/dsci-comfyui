@@ -1,9 +1,19 @@
-"""ComfyUI V3 nodes for Kinamix DSCI concept embeddings."""
+"""ComfyUI V3 nodes for Kinamix DSCI concept embeddings.
+
+CFG Decomposition Workflow (recommended for best results):
+  1. CLIP Encode (your prompt) → connect to KSampler NEGATIVE
+  2. CLIP Encode (same prompt) → Apply Kinamix Embedding → KSampler POSITIVE
+  3. Set KSampler cfg_scale = concept_scale (try 2.0-4.0, sweet spot is 3.0)
+
+This replicates the CFG decomposition formula:
+  v_guided = v_text + concept_scale * (v_concept - v_text)
+which isolates the concept's contribution relative to text-only baseline.
+"""
 
 from comfy_api.latest import io
 import folder_paths
 
-from embedding import apply_embedding, load_embedding
+from .embedding import apply_embedding, load_embedding
 
 
 KINAMIX_EMBEDDING = io.Custom("KINAMIX_EMBEDDING")
@@ -33,7 +43,10 @@ class KinamixLoadEmbedding(io.ComfyNode):
 
     @classmethod
     def execute(cls, embedding_file):
-        result = load_embedding(embedding_file)
+        full_path = folder_paths.get_full_path(
+            "kinamix_embeddings", embedding_file
+        )
+        result = load_embedding(full_path)
         return io.NodeOutput(result)
 
 
