@@ -50,3 +50,123 @@ def slerp(t: float, v0: torch.Tensor, v1: torch.Tensor) -> torch.Tensor:
     direction = coeff_v0 * v0_norm + coeff_v1 * v1_norm
 
     return direction * mag
+
+
+def _validate_dims(conditioning, embedding):
+    """Validate embedding dim matches conditioning dim. Raises ValueError on mismatch."""
+    if conditioning:
+        emb_dim = embedding["tokens"].shape[-1]
+        cond_dim = conditioning[0][0].shape[-1]
+        if emb_dim != cond_dim:
+            encoder = embedding.get("encoder", "unknown")
+            raise ValueError(
+                f"Embedding dim {emb_dim} ({encoder}) doesn't match "
+                f"conditioning dim {cond_dim} — this embedding was "
+                f"trained for a different encoder"
+            )
+
+
+def _extend_masks(metadata, num_concept, device, dtype):
+    """Extend attention masks for concept token positions."""
+    for mask_key in ("cross_attn_mask", "encoder_hidden_states_mask"):
+        if mask_key in metadata:
+            mask = metadata[mask_key]
+            ones = torch.ones(
+                mask.shape[0], num_concept, dtype=mask.dtype, device=mask.device
+            )
+            metadata[mask_key] = torch.cat([mask, ones], dim=1)
+
+
+def apply_slerp(
+    conditioning: list,
+    embedding: dict,
+    strength: float,
+) -> list:
+    """Apply concept embedding using spherical interpolation (SLERP).
+
+    For concept token positions, interpolates on the hypersphere between
+    the mean text token direction and the trained concept token direction.
+    Preserves vector magnitude — softmax responds to angular changes more
+    gradually than magnitude changes.
+
+    strength=0.0 → concept positions = text mean direction (no concept)
+    strength=1.0 → concept positions = original trained tokens (full concept)
+    """
+    _validate_dims(conditioning, embedding)
+
+    result = copy.deepcopy(conditioning)
+    num_concept = embedding["tokens"].shape[0]
+
+    for i, (cond_tensor, metadata) in enumerate(result):
+        # Text reference: mean of text token embeddings
+        text_mean = cond_tensor.mean(dim=1, keepdim=True)  # [B, 1, D]
+        text_ref = text_mean.expand(-1, num_concept, -1)  # [B, N, D]
+
+        # Concept tokens broadcast to batch
+        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
+
+        # SLERP between text reference and concept tokens
+        scaled_concept = slerp(strength, text_ref, tokens)
+
+        # Append to text conditioning
+        combined = torch.cat([cond_tensor, scaled_concept], dim=1)
+
+        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
+        result[i] = (combined, metadata)
+
+    return result
+
+
+def ortho_scale(
+    t: float, text_ref: torch.Tensor, concept: torch.Tensor
+) -> torch.Tensor:
+    """Scale only the perpendicular (concept-unique) component.
+
+    Decomposes concept into parallel (shared with text) and perpendicular
+    (unique to concept) components relative to text_ref. Returns:
+        text_ref + t * perpendicular
+
+    At t=0: pure text reference. At t=1: text + concept's unique contribution.
+    """
+    dot_ct = (concept * text_ref).sum(dim=-1, keepdim=True)
+    dot_tt = (text_ref * text_ref).sum(dim=-1, keepdim=True).clamp(min=1e-8)
+    parallel = (dot_ct / dot_tt) * text_ref
+    perp = concept - parallel
+    return text_ref + t * perp
+
+
+def apply_ortho(
+    conditioning: list,
+    embedding: dict,
+    strength: float,
+) -> list:
+    """Apply concept embedding using orthogonal projection decomposition.
+
+    Decomposes each concept token into the component parallel to the text
+    mean direction and the component perpendicular to it. Scales only the
+    perpendicular (concept-unique) component.
+
+    strength=0.0 → concept positions = text mean (no unique concept signal)
+    strength=1.0 → concept positions = text mean + full perpendicular component
+    """
+    _validate_dims(conditioning, embedding)
+
+    result = copy.deepcopy(conditioning)
+    num_concept = embedding["tokens"].shape[0]
+
+    for i, (cond_tensor, metadata) in enumerate(result):
+        text_mean = cond_tensor.mean(dim=1, keepdim=True)
+        text_ref = text_mean.expand(-1, num_concept, -1)
+
+        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
+
+        scaled_concept = ortho_scale(strength, text_ref, tokens)
+
+        combined = torch.cat([cond_tensor, scaled_concept], dim=1)
+
+        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
+        result[i] = (combined, metadata)
+
+    return result
