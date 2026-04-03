@@ -80,15 +80,19 @@ class KinamixApplyEmbedding:
         return (result,)
 
 
-class KinamixCFGDecomp:
-    """CFG Decomposition — split into positive (text+concept) and negative (text-only).
+class KinamixDFG:
+    """Decomposed Flow Guidance — split into positive (text+concept) and negative.
 
-    Takes a single text conditioning + embedding and outputs both:
+    Takes text conditioning + embedding and outputs both:
     - positive: text with concept tokens injected (scaled by strength)
-    - negative: original text conditioning unchanged (baseline)
+    - negative: text-only baseline, or custom negative prompt if provided
 
     Wire positive → KSampler positive, negative → KSampler negative.
     KSampler cfg_scale acts as concept_scale (try 2.0-4.0, sweet spot 3.5).
+
+    Optional negative_conditioning: provide a separate CLIP Encode with your
+    negative prompt. If not connected, uses the original text conditioning
+    (standard DFG decomposition).
     """
 
     CATEGORY = "Kinamix/Embeddings"
@@ -109,12 +113,20 @@ class KinamixCFGDecomp:
                     "step": 0.05,
                     "round": 0.01,
                 }),
-            }
+            },
+            "optional": {
+                "negative_conditioning": ("CONDITIONING",),
+            },
         }
 
-    def execute(self, conditioning, embedding, strength):
-        negative = copy.deepcopy(conditioning)
+    def execute(self, conditioning, embedding, strength, negative_conditioning=None):
+        # Positive = text + concept tokens
         positive = apply_embedding(conditioning, embedding, strength)
+        # Negative = custom negative prompt if provided, otherwise text-only baseline
+        if negative_conditioning is not None:
+            negative = copy.deepcopy(negative_conditioning)
+        else:
+            negative = copy.deepcopy(conditioning)
         return (positive, negative)
 
 

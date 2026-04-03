@@ -3,21 +3,21 @@
 from .nodes import (
     KinamixLoadEmbedding,
     KinamixApplyEmbedding,
-    KinamixCFGDecomp,
+    KinamixDFG,
     KinamixMultiEmbedding,
 )
 
 NODE_CLASS_MAPPINGS = {
     "KinamixLoadEmbedding": KinamixLoadEmbedding,
     "KinamixApplyEmbedding": KinamixApplyEmbedding,
-    "KinamixCFGDecomp": KinamixCFGDecomp,
+    "KinamixDFG": KinamixDFG,
     "KinamixMultiEmbedding": KinamixMultiEmbedding,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "KinamixLoadEmbedding": "Load Kinamix Embedding",
     "KinamixApplyEmbedding": "Apply Kinamix Embedding",
-    "KinamixCFGDecomp": "Kinamix CFG Decomposition",
+    "KinamixDFG": "Kinamix DFG",
     "KinamixMultiEmbedding": "Kinamix Multi Embedding",
 }
 
