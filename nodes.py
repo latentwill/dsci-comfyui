@@ -29,13 +29,17 @@ class KinamixLoadEmbedding:
         return {
             "required": {
                 "embedding_file": (file_list if file_list else ["none"],),
-            }
+            },
+            "optional": {
+                "embedding_file_override": ("STRING", {"default": "", "forceInput": True}),
+            },
         }
 
-    def execute(self, embedding_file):
-        if embedding_file == "none":
+    def execute(self, embedding_file, embedding_file_override=""):
+        file = embedding_file_override if embedding_file_override else embedding_file
+        if file == "none":
             raise ValueError("No embedding files found in models/embeddings/")
-        full_path = folder_paths.get_full_path("embeddings", embedding_file)
+        full_path = folder_paths.get_full_path("embeddings", file)
         result = load_embedding(full_path)
         return (result,)
 
