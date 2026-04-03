@@ -1,39 +1,12 @@
-"""ComfyUI extension for Kinamix DSCI concept embeddings.
-
-Supports both V3 (comfy_entrypoint) and V1 (NODE_CLASS_MAPPINGS) registration
-for compatibility across ComfyUI versions.
-"""
+"""ComfyUI custom nodes for Kinamix DSCI concept embeddings."""
 
 import os
+import folder_paths
 
-try:
-    from comfy_api.latest import ComfyExtension
-    import folder_paths
+# Register embeddings folder for .emb file discovery
+# Uses ComfyUI's default models/embeddings/ directory
 
-    # Use ComfyUI's built-in embeddings folder (models/embeddings/)
-    # No custom folder registration needed — folder_paths already knows "embeddings"
-except ImportError:
-    # Standalone/test mode — ComfyUI not available
-    ComfyExtension = object
-    folder_paths = None
-
-from .nodes import KinamixApplyEmbedding, KinamixLoadEmbedding
-
-
-# ── V3 Registration (ComfyUI latest) ────────────────────────────────
-
-class KinamixExtension(ComfyExtension):
-    """Extension that registers Kinamix embedding nodes with ComfyUI."""
-
-    async def get_node_list(self):
-        return [KinamixLoadEmbedding, KinamixApplyEmbedding]
-
-
-async def comfy_entrypoint():
-    return KinamixExtension()
-
-
-# ── V1 Registration (fallback for older ComfyUI) ────────────────────
+from .nodes import KinamixLoadEmbedding, KinamixApplyEmbedding
 
 NODE_CLASS_MAPPINGS = {
     "KinamixLoadEmbedding": KinamixLoadEmbedding,
