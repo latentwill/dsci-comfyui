@@ -193,8 +193,10 @@ def apply_noise_corrupt(
       slider 75% → 42% concept in mix (moderate sweet spot)
       slider 100% → 100% concept (full)
 
-    Unlike interpolation toward text-mean (which preserves cosine similarity),
-    noise DESTROYS the directional signature that softmax locks onto.
+    Two mechanisms work together:
+    1. Direction corruption: noise destroys angular signature softmax locks onto
+    2. Magnitude suppression: norms scale with effective strength so low-strength
+       tokens are invisible to softmax (no "random concept" interference zone)
     """
     _validate_dims(conditioning, embedding)
 
@@ -219,7 +221,12 @@ def apply_noise_corrupt(
         noise_norms = noise.norm(dim=-1, keepdim=True).clamp(min=1e-8)
         noise = noise * (token_norms / noise_norms)
 
+        # Direction corruption: blend concept toward random noise
         corrupted = effective * tokens + (1.0 - effective) * noise
+        # Magnitude suppression: scale norms down so low-strength tokens
+        # are invisible to softmax (small q·k → uniform attention → no effect).
+        # Without this, noise tokens at full norm act as "random concepts."
+        corrupted = corrupted * effective
 
         combined = torch.cat([cond_tensor, corrupted], dim=1)
 

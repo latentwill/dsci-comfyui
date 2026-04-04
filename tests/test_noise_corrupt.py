@@ -63,8 +63,8 @@ class TestNoiseCorrupt:
         for i in range(len(sims) - 1):
             assert sims[i] <= sims[i + 1] + 0.05, f"Non-monotonic: {sims}"
 
-    def test_noise_norm_matches_concept_norm(self, make_conditioning, make_embedding_dict):
-        """At low strength, noise norms should be in same ballpark as concept token norms."""
+    def test_magnitude_suppressed_at_low_strength(self, make_conditioning, make_embedding_dict):
+        """Low strength tokens should have suppressed norms (invisible to softmax)."""
         original = torch.randn(4, 3584) * 3.0
         conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
         embedding = make_embedding_dict(token_values=original)
@@ -74,9 +74,23 @@ class TestNoiseCorrupt:
         concept_positions = cond_tensor[:, 32:, :].squeeze(0)
         original_norms = original.norm(dim=-1)
         result_norms = concept_positions.norm(dim=-1)
+        # At strength=0.05, effective=0.05^3=0.000125, norms suppressed by effective
         for i in range(4):
-            assert result_norms[i] > original_norms[i] * 0.3
-            assert result_norms[i] < original_norms[i] * 3.0
+            assert result_norms[i] < original_norms[i] * 0.01, "Low strength norms should be heavily suppressed"
+
+    def test_full_strength_norms_preserved(self, make_conditioning, make_embedding_dict):
+        """At strength=1.0, norms should match original (effective=1, no suppression)."""
+        original = torch.randn(4, 3584) * 3.0
+        conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
+        embedding = make_embedding_dict(token_values=original)
+        from scaling import apply_noise_corrupt
+        result = apply_noise_corrupt(conditioning, embedding, strength=1.0, seed=42)
+        cond_tensor, _ = result[0]
+        concept_positions = cond_tensor[:, 32:, :].squeeze(0)
+        original_norms = original.norm(dim=-1)
+        result_norms = concept_positions.norm(dim=-1)
+        for i in range(4):
+            assert torch.allclose(result_norms[i], original_norms[i], rtol=0.01)
 
     def test_text_tokens_unchanged(self, make_conditioning, make_embedding_dict):
         conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
