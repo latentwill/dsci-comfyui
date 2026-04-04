@@ -150,10 +150,10 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Date** | 2026-04-04 |
 | **Method** | Override KSampler cfg_function with concept_cfg scaling: `uncond + concept_cfg * (cond - uncond)`. |
 | **Where** | Sampler CFG function (denoiser output space) |
-| **Result** | FAILED — same green squares as Timestep |
-| **Why** | Docs instructed wiring DFG negative as KSampler negative. With that wiring, `uncond_denoised = model(text-only)`, so `(cond - uncond)` = pure concept direction with zero text guidance. At concept_cfg=0, output = text-only denoiser output with no CFG amplification = no guidance = green. |
-| **Fix** | Updated docs: wire standard empty/negative prompt as KSampler negative (not DFG negative). Set KSampler cfg=1.0, use concept_cfg as sole control. |
-| **Status** | FIXED — awaiting re-test |
+| **Result** | **FAILED — fundamentally broken** |
+| **Evidence** | concept_cfg=0 produced Gaussian noise (raw uncond output, no guidance). All other values produced green/brown squares. |
+| **Why** | `set_model_sampler_cfg_function` replaces the ENTIRE CFG mechanism. There's no way to separate text guidance from concept guidance — the callback only receives cond_denoised and uncond_denoised. At concept_cfg=0: `output = uncond` = no guidance at all. At any value: it's rescaling global guidance, not concept-specifically. Would need ComfyUI to expose a 3-way callback (cond, uncond, text-only baseline) which it doesn't. |
+| **Decision** | REMOVED from codebase. Unfixable without upstream ComfyUI changes. |
 
 ### Experiment 10: Latent Blend
 
@@ -178,14 +178,16 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Why** | Same root cause as V-Only Experiment 4: zeroing K doesn't eliminate attention. `q · 0 = 0 → exp(0)/Z ≈ 1/seq_len` per concept token. With 5 concept tokens out of ~37 total, that's ~13% baseline attention to concept positions. Since V vectors remain at full strength, even this uniform attention is enough for high-norm concept V vectors to dominate the output. The 25% anomaly likely hits a narrow interference regime where scaled K vectors partially disrupt text attention patterns without fully dominating, producing a qualitatively different (but not "less concept") result. |
 | **Decision** | K-scaling alone insufficient. Would need paired V-scaling to truly control concept contribution. |
 
-### Noise Corruption — curve parameter added
+### Noise Corruption — iterative improvements
 
 | | |
 |---|---|
 | **Date** | 2026-04-04 |
-| **Method** | Added power curve to noise corruption: `effective = strength^curve`. Default curve=2.0. Spreads the useful range across the full slider instead of compressing into bottom 50%. |
-| **Rationale** | First test showed 25% ≈ 40% visual but 50% ≈ 100% (full takeover). Softmax response to directional coherence is nonlinear. With curve=2: slider 50% → 25% concept in mix, slider 75% → 56%. |
-| **Status** | Awaiting re-test with curve=2.0 |
+| **Iteration 1** | Added power curve `effective = strength^curve`. curve=2.0 still compressed — 75% slider = 56% concept (locked on). Bumped default to curve=3.0. |
+| **Iteration 2** | curve=3.0 test: 25% slider (effective 1.6%) produced wildly different random imagery (south american woman) instead of subtle concept. 50% slider matched old 25% (moderate). 75-100% nearly identical. |
+| **Root cause** | Noise tokens at full norm = "random concept." Softmax attends to random noise tokens just as hard as concept tokens. Direction corruption alone isn't enough — need magnitude suppression too. |
+| **Iteration 3** | Added `corrupted *= effective` — dual mechanism: direction corruption + magnitude suppression. Low-strength tokens are both noise-dominated AND tiny (invisible to softmax). |
+| **Status** | Awaiting re-test with dual mechanism (curve=3.0 + magnitude suppression) |
 
 ---
 
@@ -193,9 +195,9 @@ This is a competition — tokens compete for attention mass based on angular sim
 
 | Strategy | Status | Result | Notes |
 |---|---|---|---|
-| **Noise Corruption** | **BEST** | Genuine gradient, curve added | 25% ≈ 40% visual. Curve param spreads range. |
-| Timestep Schedule | Fixed | Awaiting re-test | Multi-entry conditioning fix applied |
-| Concept CFG | Fixed | Awaiting re-test | Wiring docs corrected |
+| **Noise Corruption** | **BEST** | Genuine gradient, dual mechanism | Direction + magnitude suppression. Curve=3.0. |
+| Timestep Schedule | Redesigned | Awaiting re-test | End-first scheduling (late steps first) |
+| ~~Concept CFG~~ | Removed | Fundamentally broken | Can't separate text/concept guidance in CFG callback |
 | Gated attn1 | **Failed** | Binary (exp(0)/Z baseline) | K-scaling alone can't eliminate attention |
 | ~~Latent Blend~~ | Removed | Pixel crossfade, not useful | Deleted from codebase |
 

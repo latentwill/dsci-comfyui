@@ -6,7 +6,6 @@ Strategies for smooth concept strength control:
   - Timestep Schedule: Concept active for a portion of denoising steps
   - Noise Corrupt: Destroy concept direction with norm-matched noise
   - Gated attn1: K-scaling in joint attention (MMDiT compatible)
-  - Concept CFG: Override sampler CFG for concept-specific guidance
 """
 
 import copy
@@ -288,35 +287,3 @@ def make_gated_attn1_patch(num_concept: int, strength: float):
 
     return patch
 
-
-
-def make_concept_cfg_function(concept_cfg: float):
-    """Create a sampler CFG function with independent concept guidance scaling.
-
-    Wiring: Use with KinamixApplyEmbedding or DFG on the POSITIVE input.
-    The NEGATIVE input should be a standard negative/empty prompt (NOT DFG negative).
-
-    KSampler computes:
-      cond_denoised   = model(text + concept)   [from positive]
-      uncond_denoised = model(empty/negative)    [from negative]
-
-    Standard CFG: uncond + cfg * (cond - uncond)
-
-    This node rescales using concept_cfg instead of the KSampler cfg slider,
-    giving direct denoiser-level control over how strongly the model pursues
-    the concept+text direction.
-
-    concept_cfg=0.0  → uncond output (no guidance)
-    concept_cfg=1.0  → minimal guidance
-    concept_cfg=3.5  → standard (matches Flux default)
-    concept_cfg=7.0+ → amplified guidance
-
-    For best results, keep KSampler cfg at 1.0 and use concept_cfg as the
-    sole guidance control.
-    """
-    def cfg_function(args):
-        cond = args["cond_denoised"]
-        uncond = args["uncond_denoised"]
-        return uncond + concept_cfg * (cond - uncond)
-
-    return cfg_function

@@ -13,7 +13,6 @@ V2 Strength Strategies:
   - KinamixTimestepSchedule: Concept active for portion of denoising
   - KinamixNoiseCorrupt: Destroy concept direction with noise
   - KinamixGatedAttn1Apply + KinamixGatedAttn1Patch: K-scaling on attn1 (MMDiT)
-  - KinamixConceptCFG: Override sampler CFG for concept guidance
 """
 
 import copy
@@ -497,45 +496,3 @@ class KinamixGatedAttn1Patch:
         return (patched,)
 
 
-class KinamixConceptCFG:
-    """Concept CFG — direct concept guidance control at the denoiser level.
-
-    Overrides KSampler's cfg with concept_cfg. Wire concept embedding into
-    POSITIVE (via Apply Embedding or DFG). Wire standard negative/empty
-    prompt into NEGATIVE (do NOT use DFG negative here).
-
-    Set KSampler cfg to 1.0 and control guidance entirely with concept_cfg.
-
-    concept_cfg=0.0  → no guidance (uncond output)
-    concept_cfg=1.0  → minimal concept+text guidance
-    concept_cfg=3.5  → standard (matches Flux default)
-    concept_cfg=7.0  → strong guidance
-    """
-
-    CATEGORY = "Kinamix/Embeddings"
-    FUNCTION = "execute"
-    RETURN_TYPES = ("MODEL",)
-    RETURN_NAMES = ("model",)
-
-    @classmethod
-    def INPUT_TYPES(s):
-        return {
-            "required": {
-                "model": ("MODEL",),
-                "concept_cfg": ("FLOAT", {
-                    "default": 3.5, "min": 0.0, "max": 30.0,
-                    "step": 0.5, "round": 0.1,
-                }),
-            }
-        }
-
-    def execute(self, model, concept_cfg):
-        from .scaling import make_concept_cfg_function
-
-        print(f"[Kinamix Concept CFG] Setting concept guidance scale: {concept_cfg:.1f}")
-
-        patched = model.clone()
-        cfg_fn = make_concept_cfg_function(concept_cfg)
-        patched.set_model_sampler_cfg_function(cfg_fn)
-
-        return (patched,)
