@@ -1,0 +1,138 @@
+# DSCI Strength Scaling — Research Log
+
+**Project:** kinamix-embeddings-comfyui
+**Started:** 2026-04-03
+**Last Updated:** 2026-04-04
+**Status:** Active — V2 strategies in development
+
+---
+
+## The Problem
+
+DSCI concept tokens (4-5 tokens, norm ~3.1, dim 3584) dominate the transformer's softmax attention at any non-zero magnitude. Naive strength scaling is binary: fully on or fully off.
+
+**Root cause:** Softmax attention responds to angular similarity (direction), not magnitude. The attention weight for token j is:
+
+```
+attention_weight_j = exp(q . k_j / sqrt(d)) / sum_i exp(q . k_i / sqrt(d))
+```
+
+This is a competition — tokens compete for attention mass based on angular similarity to the query. The denominator normalizes everything, so absolute magnitude cancels out. DSCI concept tokens point in a fundamentally different direction from text tokens (angular distance likely 60-90 degrees). Any token that points in the concept direction wins a fixed share of attention, regardless of its magnitude.
+
+**Architecture constraint:** Qwen-Image (Flux 2 Klein) uses MMDiT with joint attention (attn1 only) — no cross-attention (attn2). This means `set_model_attn2_patch()` and `set_model_attn2_replace()` are no-ops. All model patches must target attn1.
+
+**Conditioning structure:** Qwen-Image ComfyUI conditioning is `[1, seq_len, 3584]` (float32, CPU) with `pooled_output` metadata only — no attention mask. ComfyUI builds the attention mask internally from sequence length.
+
+---
+
+## Experiment Log
+
+### Experiment 1: DFG Linear Interpolation
+
+| | |
+|---|---|
+| **Date** | 2026-04-03 |
+| **Method** | Interpolate between text-only and text+concept conditioning: `output = text_only + s * (text_plus_concept - text_only)` |
+| **Where** | Conditioning space (pre-KSampler) |
+| **Result** | FAILED — binary above 0.06 |
+| **Why** | In concept positions, text_only is zero-padded. So: `interpolated = 0*(1-s) + concept*s = concept*s`. This is pure magnitude scaling. Cosine similarity between `concept*s` and `concept` is 1.0 for any s > 0. Softmax doesn't care about magnitude, only direction. |
+| **Evidence** | strength=0.4 vs strength=1.0: `scaled_norm` changes (1.31 vs 3.10) but images nearly identical. K direction identical at all strengths (cosine sim = 1.0). Attention mass barely varies (0.25 at s=0.25 vs 0.18 at s=1.0). |
+| **Sweet spot** | 0.01-0.05 (compressed). 0.01 = subtle, 0.03 = moderate (default), 0.05 = strong, 0.06+ = full takeover. |
+| **Decision** | KEEP as fallback — works for coarse control. |
+
+### Experiment 2: SLERP Spherical Interpolation
+
+| | |
+|---|---|
+| **Date** | 2026-04-03 |
+| **Method** | Interpolate along hypersphere between text and concept conditioning vectors, preserving norm while rotating direction. |
+| **Where** | Conditioning space (pre-KSampler) |
+| **Result** | FAILED — binary at 0.25 |
+| **Why** | The angle between text-mean and concept tokens is ~60-90 degrees. SLERP at t=0.25 rotates 15-22 degrees toward the concept direction. Softmax has a sharp sigmoid-like response to angular differences — once past ~10-15 degrees of rotation toward a distinctive direction, softmax locks on. The transition zone is extremely narrow relative to the full 0-90 degree range. |
+| **Evidence** | strength=0.25 produced images nearly identical to strength=1.0. |
+| **Decision** | REMOVED from codebase. |
+| **Refs** | arXiv:2603.17998 ("The Unreasonable Effectiveness of Text Embedding Interpolation for Continuous Image Steering") |
+
+### Experiment 3: Orthogonal Projection Decomposition
+
+| | |
+|---|---|
+| **Date** | 2026-04-03 |
+| **Method** | Decompose concept embedding into parallel (shared with text) and perpendicular (concept-unique) components. Scale only perpendicular: `output = text + s * perp`. |
+| **Where** | Conditioning space (pre-KSampler) |
+| **Result** | FAILED — even strength=0 showed concept applied |
+| **Why** | The perpendicular component IS the concept's directional identity — what makes it different from text. Even a small perpendicular component creates enough angular deviation for softmax to capture. Scaling the perpendicular component still preserves enough directional signal for softmax to lock on. |
+| **Evidence** | Binary behavior at all tested strengths. strength=0 should have been pure text but still showed concept influence. |
+| **Decision** | REMOVED from codebase. |
+| **Refs** | CURE (arXiv:2505.12677), SteerDiff (arXiv:2410.02710) |
+
+### Experiment 4: V-Only K-Zero + V-Scale
+
+| | |
+|---|---|
+| **Date** | 2026-04-03 |
+| **Method** | Zero concept K vectors (`k[:, -num_concept:, :] = 0`) so softmax ignores them, then scale V vectors: `v[:, -num_concept:, :] *= strength`. Concept influences output only through V (post-softmax linear operation). |
+| **Where** | Model patch — initially attn2_patch, migrated to attn1_patch |
+| **Result** | PARTIAL — patch didn't fire on Qwen-Image (no attn2 on MMDiT) |
+| **Why (initial failure)** | `set_model_attn2_patch` registered on blocks but never fired because Qwen-Image MMDiT uses joint attention (attn1 only), not cross-attention (attn2). Zero K vectors also don't make concept tokens invisible — they produce `q . 0 = 0`, giving `exp(0)/Z` attention weight, which is non-trivial (10-20% of total attention with 5 concept tokens out of 20). |
+| **Why (after fix)** | After migrating to attn1_patch with 4D tensor indexing, clear strength differentiation visible. V-scaling post-softmax is genuinely linear. |
+| **Decision** | KEEP — attn1 version works. Needs further testing for full 0-1 range linearity. |
+
+### Experiment 5: Post-Softmax Gating on attn2
+
+| | |
+|---|---|
+| **Date** | 2026-04-04 |
+| **Method** | Replace attention computation via `set_model_attn2_replace()`. After softmax computes attention weights, multiply concept token weights by strength, renormalize. Directly controls attention mass fraction to concept tokens. |
+| **Where** | Model patch — attn2_replace |
+| **Result** | FAILED — no-op on MMDiT |
+| **Why** | Registered on 60 blocks but never fired. Output identical to linear interpolation. Same architectural issue as V-Only initial attempt: Qwen-Image MMDiT has no attn2, only attn1. The math is verified correct (numerically confirmed near-perfect linear response in simulation), but the hook target was wrong. |
+| **Evidence** | Simulation results confirmed best linearity of all strategies: s=0.25 -> attn_mass=0.0505, s=0.50 -> 0.0962, s=0.75 -> 0.1376, s=1.00 -> 0.1755. Nearly perfectly proportional. But actual generation showed no effect. |
+| **Decision** | REMOVED attn2 version. Needs migration to attn1 (same fix as V-Only). |
+
+### Experiment 6: CFG as Concept Strength
+
+| | |
+|---|---|
+| **Date** | 2026-04-04 (observation) |
+| **Method** | Standard classifier-free guidance. CFG operates on model output deltas in noise/velocity space: `v_final = v_uncond + cfg * (v_cond - v_uncond)`. |
+| **Where** | Sampler level (denoiser output space) |
+| **Result** | WORKS — only control that produced visible strength differentiation |
+| **Why** | CFG operates post-attention on model output deltas. It never encounters the softmax competition problem because it works in noise space where scaling is genuinely linear. The concept's contribution enters through the difference `v_cond - v_uncond`, and `cfg` scales that difference proportionally. |
+| **Decision** | Lean into this with dedicated nodes. CFG decomposition (`v_uncond + cfg_text * (v_text - v_uncond) + cfg_concept * (v_concept - v_text)`) is the principled extension — 3 passes but provably linear. |
+
+---
+
+## Key Insights
+
+1. **Conditioning-space methods are fundamentally binary for DSCI embeddings.** All reduce to magnitude scaling in concept positions because text_only uses zero-padding. Cosine similarity to full = 1.0 at any scale factor. Softmax only responds to direction.
+
+2. **attn2 hooks are no-ops on MMDiT architectures.** Qwen-Image (Flux 2 Klein) uses joint attention (attn1). Cross-attention (attn2) blocks exist but never fire during inference. Any model patch strategy must target attn1.
+
+3. **Post-softmax operations work.** Both V-Only V-scaling and CFG scaling operate after the softmax competition has resolved. V is linearly combined post-softmax. CFG operates on denoiser outputs. Both bypass the angular-similarity lock-on.
+
+4. **CFG is the proven path.** It operates at the denoiser level where scaling is genuinely linear. The cost is additional forward passes (2x-3x), but it's architecture-agnostic and provably correct.
+
+---
+
+## V2 Strategy Candidates (2026-04-04)
+
+Strategies that operate post-softmax or avoid the softmax problem entirely:
+
+| Strategy | Where | Mechanism | Extra Cost | Priority |
+|---|---|---|---|---|
+| **Timestep Scheduling** | Conditioning | Concept at full strength for N% of steps, absent for rest. Binary per-step, smooth accumulation. Early=composition, late=detail. | 0 | High |
+| **Noise Corruption** | attn1_patch (K vectors) | Inject calibrated noise into concept K vectors to disrupt directional coherence. SNR mapping controls effective strength. | 0 | Medium |
+| **Gated attn1** | attn1_replace | Post-softmax gating with renormalization, migrated from attn2 (Exp 5). Numerically verified best linearity. | ~0 | High |
+| **Latent Blend** | Post-generation | Generate with and without concept, blend in latent space. | 2x | Low |
+| **CFG Decomposition** | Custom sampler | Three passes: uncond, text-only, text+concept. Decompose in noise space. Provably linear, supports extrapolation (cfg_concept > 1 amplifies, < 0 inverts). | ~2x (1.3x with caching) | High |
+
+---
+
+## References
+
+- arXiv:2603.17998 — "The Unreasonable Effectiveness of Text Embedding Interpolation for Continuous Image Steering"
+- arXiv:2505.12677 — CURE: Concept Unlearning via Orthogonal Representation Editing
+- arXiv:2410.02710 — SteerDiff: Steering towards Safe Text-to-Image Diffusion Models
+- arXiv:2511.00103 — FreeSliders: Training-Free Concept Sliders
+- Gandikota et al. (ECCV 2024) — Concept Sliders: LoRA Adaptors for Precise Control in Diffusion Models
