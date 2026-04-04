@@ -343,14 +343,17 @@ class KinamixVOnlyPatch:
 
 
 class KinamixTimestepSchedule:
-    """Timestep Scheduling — concept active for a portion of denoising steps.
+    """Timestep Scheduling — concept active for the final portion of denoising.
 
-    Outputs multiple conditioning entries: text+concept (active during window)
-    and text-only (active outside window), so text guidance is always present.
+    Concept activates from the END, not the start. Late steps control
+    texture/detail with diminishing structural impact, giving smoother
+    control than early-step scheduling.
 
-    start=0.0 end=0.3 → structural influence only (concept in early steps)
-    start=0.0 end=1.0 → full influence
-    start=0.7 end=1.0 → texture influence only (concept in late steps)
+    strength=0.0  → no concept (text-only baseline)
+    strength=0.25 → concept in last 25% (texture only)
+    strength=0.50 → concept in last 50% (moderate)
+    strength=0.75 → concept in last 75% (strong)
+    strength=1.0  → concept for entire denoise (full)
     """
 
     CATEGORY = "Kinamix/Embeddings"
@@ -364,20 +367,16 @@ class KinamixTimestepSchedule:
             "required": {
                 "conditioning": ("CONDITIONING",),
                 "embedding": ("KINAMIX_EMBEDDING",),
-                "start_percent": ("FLOAT", {
-                    "default": 0.0, "min": 0.0, "max": 1.0,
-                    "step": 0.05, "round": 0.01,
-                }),
-                "end_percent": ("FLOAT", {
+                "strength": ("FLOAT", {
                     "default": 0.5, "min": 0.0, "max": 1.0,
                     "step": 0.05, "round": 0.01,
                 }),
             }
         }
 
-    def execute(self, conditioning, embedding, start_percent, end_percent):
+    def execute(self, conditioning, embedding, strength):
         from .scaling import apply_timestep_schedule
-        result = apply_timestep_schedule(conditioning, embedding, start_percent, end_percent)
+        result = apply_timestep_schedule(conditioning, embedding, strength)
         return (result,)
 
 

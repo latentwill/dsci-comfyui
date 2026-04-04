@@ -117,21 +117,35 @@ def make_v_only_attn_patch(num_concept: int, strength: float):
 def apply_timestep_schedule(
     conditioning: list,
     embedding: dict,
-    start_percent: float,
-    end_percent: float,
+    strength: float,
 ) -> list:
-    """Create two conditioning entries for timestep-based concept scheduling.
+    """Schedule concept tokens for the final portion of denoising steps.
 
-    Returns a list with TWO conditioning entries:
-      1. text+concept tokens, active during [start_percent, end_percent]
-      2. text-only tokens, active outside that window
+    strength controls what fraction of denoising includes concept:
+      strength=0.0 → no concept (text-only for entire denoise)
+      strength=0.25 → concept in last 25% of steps (texture/detail only)
+      strength=0.50 → concept in last 50% of steps (moderate)
+      strength=0.75 → concept in last 75% (strong, includes some structure)
+      strength=1.0 → concept for entire denoise (full influence)
 
-    This ensures the sampler always has text guidance — concept tokens are
-    only added during the scheduled portion of denoising.
+    Concept activates from the END, not the start. This gives smooth
+    control because late steps have diminishing structural impact:
+    - Last 25%: only texture/surface detail
+    - Last 50%: moderate structural influence
+    - Last 75%: significant composition control
+    - 100%: full concept drives everything
 
-    Early steps control composition/structure. Late steps control texture/detail.
+    Returns multiple conditioning entries so text guidance is always present.
     """
     _validate_dims(conditioning, embedding)
+
+    # At zero strength, return text-only — identical to no-embedding gen
+    if strength < 1e-6:
+        return copy.deepcopy(conditioning)
+
+    # Concept active from (1 - strength) to 1.0
+    concept_start = 1.0 - strength
+    concept_end = 1.0
 
     result = []
     num_concept = embedding["tokens"].shape[0]
@@ -143,24 +157,17 @@ def apply_timestep_schedule(
         # Entry 1: text+concept, active during scheduled window
         concept_meta = copy.deepcopy(metadata)
         combined = torch.cat([cond_tensor.clone(), tokens], dim=1)
-        concept_meta["start_percent"] = start_percent
-        concept_meta["end_percent"] = end_percent
+        concept_meta["start_percent"] = concept_start
+        concept_meta["end_percent"] = concept_end
         _extend_masks(concept_meta, num_concept, cond_tensor.device, cond_tensor.dtype)
         result.append((combined, concept_meta))
 
         # Entry 2: text-only, active BEFORE the concept window
-        if start_percent > 0.0:
+        if concept_start > 1e-6:
             before_meta = copy.deepcopy(metadata)
             before_meta["start_percent"] = 0.0
-            before_meta["end_percent"] = start_percent
+            before_meta["end_percent"] = concept_start
             result.append((cond_tensor.clone(), before_meta))
-
-        # Entry 3: text-only, active AFTER the concept window
-        if end_percent < 1.0:
-            after_meta = copy.deepcopy(metadata)
-            after_meta["start_percent"] = end_percent
-            after_meta["end_percent"] = 1.0
-            result.append((cond_tensor.clone(), after_meta))
 
     return result
 
