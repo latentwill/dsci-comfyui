@@ -480,3 +480,38 @@ class KinamixGatedAttn1Patch:
         patched.set_model_attn1_patch(patch_fn)
 
         return (patched,)
+
+
+class KinamixLatentBlend:
+    """Latent Blend — interpolate between concept and non-concept images.
+
+    Run KSampler twice (with/without concept), then blend the latents.
+    Guaranteed linear artistic control.
+
+    strength=0.0 → base image (no concept)
+    strength=0.5 → 50/50 blend
+    strength=1.0 → full concept image
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("LATENT",)
+    RETURN_NAMES = ("latent",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "base_latent": ("LATENT",),
+                "concept_latent": ("LATENT",),
+                "strength": ("FLOAT", {
+                    "default": 0.5, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
+                }),
+            }
+        }
+
+    def execute(self, base_latent, concept_latent, strength):
+        from .scaling import apply_latent_blend
+        result = apply_latent_blend(base_latent, concept_latent, strength)
+        return (result,)

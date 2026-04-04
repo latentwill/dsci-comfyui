@@ -235,3 +235,20 @@ def make_gated_attn1_patch(num_concept: int, strength: float):
         return (q, k, v)
 
     return patch
+
+
+def apply_latent_blend(
+    base_latent: dict,
+    concept_latent: dict,
+    strength: float,
+) -> dict:
+    """Blend two latent tensors for concept strength control.
+
+    output = (1 - strength) * base + strength * concept
+
+    Used with two KSampler passes: one with concept embedding, one without.
+    Guaranteed linear artistic control.
+    """
+    result = {k: v for k, v in base_latent.items() if k != "samples"}
+    result["samples"] = (1.0 - strength) * base_latent["samples"] + strength * concept_latent["samples"]
+    return result
