@@ -143,3 +143,43 @@ def apply_timestep_schedule(
 
     return result
 
+
+def apply_noise_corrupt(
+    conditioning: list,
+    embedding: dict,
+    strength: float,
+    seed: int,
+) -> list:
+    """Corrupt concept tokens with norm-matched Gaussian noise.
+
+    strength=1.0: original concept tokens (full concept).
+    strength=0.0: pure noise (concept direction destroyed).
+
+    Unlike interpolation toward text-mean (which preserves cosine similarity),
+    noise DESTROYS the directional signature that softmax locks onto.
+    """
+    _validate_dims(conditioning, embedding)
+
+    result = copy.deepcopy(conditioning)
+    num_concept = embedding["tokens"].shape[0]
+
+    for i, (cond_tensor, metadata) in enumerate(result):
+        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
+
+        gen = torch.Generator(device=tokens.device)
+        gen.manual_seed(seed)
+        noise = torch.randn(tokens.shape, generator=gen, dtype=tokens.dtype, device=tokens.device)
+        token_norms = tokens.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+        noise_norms = noise.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+        noise = noise * (token_norms / noise_norms)
+
+        corrupted = strength * tokens + (1.0 - strength) * noise
+
+        combined = torch.cat([cond_tensor, corrupted], dim=1)
+
+        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
+        result[i] = (combined, metadata)
+
+    return result
+

@@ -373,3 +373,36 @@ class KinamixTimestepSchedule:
         from .scaling import apply_timestep_schedule
         result = apply_timestep_schedule(conditioning, embedding, start_percent, end_percent)
         return (result,)
+
+
+class KinamixNoiseCorrupt:
+    """Noise Corruption — destroy concept direction at low strength.
+
+    strength=0.0 → pure noise (concept invisible to attention)
+    strength=0.5 → partial concept, fragmented influence
+    strength=1.0 → original concept tokens (full influence)
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 0.5, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
+                }),
+                "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength, seed):
+        from .scaling import apply_noise_corrupt
+        result = apply_noise_corrupt(conditioning, embedding, strength, seed)
+        return (result,)
