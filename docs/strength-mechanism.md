@@ -1,7 +1,7 @@
 # Strength Mechanism — DFG Interpolation
 
 **Date:** 2026-04-03
-**Status:** Validated
+**Status:** Validated — works but range compressed to 0.01-0.05. See `strength-scaling-next-gen.md` for strategies that achieve full 0-1 range.
 
 ## Discovery
 
@@ -76,4 +76,16 @@ Qwen-Image ComfyUI conditioning structure:
 
 ## Key Takeaway
 
-For DSCI embeddings in ComfyUI, token magnitude is not a useful control lever. DFG interpolation in conditioning space provides smooth, continuous concept control with a compressed but usable range (0.01-0.05 sweet spot).
+For DSCI embeddings in ComfyUI, token magnitude is not a useful control lever. DFG interpolation in conditioning space provides concept control with a compressed range (0.01-0.05 sweet spot). However, this compression is a fundamental limitation of all conditioning-space approaches — softmax attention responds to token direction, not magnitude, and the cosine similarity between scaled and full-strength concept tokens is 1.0 at any scale factor. See `strength-scaling-next-gen.md` for model-patch strategies that bypass softmax entirely.
+
+## Experimental Status (2026-04-04)
+
+| Approach | Where It Operates | Result |
+|----------|------------------|--------|
+| DFG / Linear | Conditioning space | Compressed range 0.01-0.05. Binary above 0.06. |
+| SLERP | Conditioning space | Shows some gradation but still near-binary. 0.25 ≈ 1.00. |
+| Ortho | Conditioning space | Even strength=0 shows concept. Binary. |
+| V-Only (K=0, V*s) | Model patch (attn2_patch) | strength=0 works; any s>0 shows full concept. Patch may not be firing on all layers — needs debug verification. |
+| Linear patch | Model patch | Not applying. Under investigation. |
+
+**Root cause:** All conditioning-space methods reduce to magnitude scaling in concept positions. `text_only * (1-s) + text_plus * s` in concept region = `0*(1-s) + tokens*s = tokens*s`. Cosine similarity to full = 1.0 at any s. Softmax doesn't care about magnitude, only direction.
