@@ -360,12 +360,13 @@ def make_corridor_kv_attn1_patch(num_concept: int, gates: torch.Tensor):
     def patch(q, k, v, extra_options):
         k = k.clone()
         v = v.clone()
+        g = gates.to(device=k.device, dtype=k.dtype)
         if k.ndim == 4:
-            g = gates.view(gates.shape[0], 1, num_concept, 1)
+            g = g.view(g.shape[0], 1, num_concept, 1)
             k[:, :, -num_concept:, :] *= g
             v[:, :, -num_concept:, :] *= g
         else:
-            g = gates.view(gates.shape[0], num_concept, 1)
+            g = g.view(g.shape[0], num_concept, 1)
             k[:, -num_concept:, :] *= g
             v[:, -num_concept:, :] *= g
         return (q, k, v)
