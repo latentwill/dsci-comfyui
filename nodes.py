@@ -341,16 +341,16 @@ class KinamixVOnlyPatch:
 
 
 class KinamixNoiseCorrupt:
-    """Hybrid Strength — text-mean interpolation + noise novelty bump.
+    """Noise Corruption — destroy concept direction with norm-matched noise.
 
-    Base direction interpolates text-mean → concept.
-    Noise bump (peaks at 50%) gives softmax novelty to attend to.
+    Gaussian noise corrupts the angular signature softmax locks onto.
+    Magnitude suppression makes low-strength tokens invisible.
 
     strength=0.0  → no concept (baseline)
-    strength=0.25 → subtle (text-like base + light noise)
-    strength=0.50 → moderate (max novelty, half concept direction)
-    strength=0.75 → strong (concept direction + fading noise)
-    strength=1.0  → full concept (clean, no noise)
+    strength=0.25 → subtle (just above noise floor)
+    strength=0.50 → moderate (sweet spot)
+    strength=0.75 → strong
+    strength=1.0  → full concept
 
     Model-agnostic: works on any MMDiT architecture.
     """
@@ -374,7 +374,7 @@ class KinamixNoiseCorrupt:
             },
             "optional": {
                 "curve": ("FLOAT", {
-                    "default": 1.0, "min": 1.0, "max": 5.0,
+                    "default": 1.25, "min": 1.0, "max": 5.0,
                     "step": 0.25, "round": 0.01,
                 }),
             }
