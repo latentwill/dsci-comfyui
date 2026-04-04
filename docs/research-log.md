@@ -173,8 +173,19 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Date** | 2026-04-04 |
 | **Method** | Scale concept K vectors in joint attention: `k[:, -num_concept:, :] *= strength`. Reduces concept's competitive advantage in softmax by shrinking dot products. |
 | **Where** | Model patch — attn1_patch |
-| **Result** | Awaiting test results |
-| **Status** | PENDING |
+| **Result** | FAILED — mostly binary with one anomalous output |
+| **Evidence** | 25% produced a novel output with strong signal. Every other value (0%, 50%, 75%, 100%) produced the same full-strength embedding image. |
+| **Why** | Same root cause as V-Only Experiment 4: zeroing K doesn't eliminate attention. `q · 0 = 0 → exp(0)/Z ≈ 1/seq_len` per concept token. With 5 concept tokens out of ~37 total, that's ~13% baseline attention to concept positions. Since V vectors remain at full strength, even this uniform attention is enough for high-norm concept V vectors to dominate the output. The 25% anomaly likely hits a narrow interference regime where scaled K vectors partially disrupt text attention patterns without fully dominating, producing a qualitatively different (but not "less concept") result. |
+| **Decision** | K-scaling alone insufficient. Would need paired V-scaling to truly control concept contribution. |
+
+### Noise Corruption — curve parameter added
+
+| | |
+|---|---|
+| **Date** | 2026-04-04 |
+| **Method** | Added power curve to noise corruption: `effective = strength^curve`. Default curve=2.0. Spreads the useful range across the full slider instead of compressing into bottom 50%. |
+| **Rationale** | First test showed 25% ≈ 40% visual but 50% ≈ 100% (full takeover). Softmax response to directional coherence is nonlinear. With curve=2: slider 50% → 25% concept in mix, slider 75% → 56%. |
+| **Status** | Awaiting re-test with curve=2.0 |
 
 ---
 
@@ -182,10 +193,10 @@ This is a competition — tokens compete for attention mass based on angular sim
 
 | Strategy | Status | Result | Notes |
 |---|---|---|---|
-| **Noise Corruption** | **BEST** | Sub-linear but genuine gradient | 25% ≈ 40% visual. Best candidate. |
+| **Noise Corruption** | **BEST** | Genuine gradient, curve added | 25% ≈ 40% visual. Curve param spreads range. |
 | Timestep Schedule | Fixed | Awaiting re-test | Multi-entry conditioning fix applied |
 | Concept CFG | Fixed | Awaiting re-test | Wiring docs corrected |
-| Gated attn1 | Pending | Awaiting test | K-scaling in joint attention |
+| Gated attn1 | **Failed** | Binary (exp(0)/Z baseline) | K-scaling alone can't eliminate attention |
 | ~~Latent Blend~~ | Removed | Pixel crossfade, not useful | Deleted from codebase |
 
 ---
