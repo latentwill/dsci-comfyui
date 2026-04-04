@@ -6,7 +6,6 @@ Strategies for smooth concept strength control:
   - Timestep Schedule: Concept active for a portion of denoising steps
   - Noise Corrupt: Destroy concept direction with norm-matched noise
   - Gated attn1: K-scaling in joint attention (MMDiT compatible)
-  - Latent Blend: Interpolate between concept/no-concept sampler outputs
   - Concept CFG: Override sampler CFG for concept-specific guidance
 """
 
@@ -121,30 +120,47 @@ def apply_timestep_schedule(
     start_percent: float,
     end_percent: float,
 ) -> list:
-    """Append concept tokens and restrict them to a denoising timestep range.
+    """Create two conditioning entries for timestep-based concept scheduling.
 
-    Concept tokens are appended at full strength. ComfyUI's sampler respects
-    start_percent/end_percent in conditioning metadata — the concept is only
-    active during that portion of denoising.
+    Returns a list with TWO conditioning entries:
+      1. text+concept tokens, active during [start_percent, end_percent]
+      2. text-only tokens, active outside that window
+
+    This ensures the sampler always has text guidance — concept tokens are
+    only added during the scheduled portion of denoising.
 
     Early steps control composition/structure. Late steps control texture/detail.
     """
     _validate_dims(conditioning, embedding)
 
-    result = copy.deepcopy(conditioning)
+    result = []
     num_concept = embedding["tokens"].shape[0]
 
-    for i, (cond_tensor, metadata) in enumerate(result):
+    for cond_tensor, metadata in conditioning:
         tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
         tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
 
-        combined = torch.cat([cond_tensor, tokens], dim=1)
+        # Entry 1: text+concept, active during scheduled window
+        concept_meta = copy.deepcopy(metadata)
+        combined = torch.cat([cond_tensor.clone(), tokens], dim=1)
+        concept_meta["start_percent"] = start_percent
+        concept_meta["end_percent"] = end_percent
+        _extend_masks(concept_meta, num_concept, cond_tensor.device, cond_tensor.dtype)
+        result.append((combined, concept_meta))
 
-        metadata["start_percent"] = start_percent
-        metadata["end_percent"] = end_percent
+        # Entry 2: text-only, active BEFORE the concept window
+        if start_percent > 0.0:
+            before_meta = copy.deepcopy(metadata)
+            before_meta["start_percent"] = 0.0
+            before_meta["end_percent"] = start_percent
+            result.append((cond_tensor.clone(), before_meta))
 
-        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
-        result[i] = (combined, metadata)
+        # Entry 3: text-only, active AFTER the concept window
+        if end_percent < 1.0:
+            after_meta = copy.deepcopy(metadata)
+            after_meta["start_percent"] = end_percent
+            after_meta["end_percent"] = 1.0
+            result.append((cond_tensor.clone(), after_meta))
 
     return result
 
@@ -246,32 +262,30 @@ def make_gated_attn1_patch(num_concept: int, strength: float):
     return patch
 
 
-def apply_latent_blend(
-    base_latent: dict,
-    concept_latent: dict,
-    strength: float,
-) -> dict:
-    """Blend two latent tensors for concept strength control.
-
-    output = (1 - strength) * base + strength * concept
-
-    Used with two KSampler passes: one with concept embedding, one without.
-    Guaranteed linear artistic control.
-    """
-    result = {k: v for k, v in base_latent.items() if k != "samples"}
-    result["samples"] = (1.0 - strength) * base_latent["samples"] + strength * concept_latent["samples"]
-    return result
-
 
 def make_concept_cfg_function(concept_cfg: float):
-    """Create a sampler CFG function that uses concept_cfg for guidance.
+    """Create a sampler CFG function with independent concept guidance scaling.
 
-    Overrides KSampler's cfg_scale with concept_cfg. When paired with
-    the DFG node (positive=text+concept, negative=text-only), the guidance
-    direction IS the concept contribution, and concept_cfg controls how
-    aggressively the sampler pursues it.
+    Wiring: Use with KinamixApplyEmbedding or DFG on the POSITIVE input.
+    The NEGATIVE input should be a standard negative/empty prompt (NOT DFG negative).
 
-    CFG formula: output = uncond + concept_cfg * (cond - uncond)
+    KSampler computes:
+      cond_denoised   = model(text + concept)   [from positive]
+      uncond_denoised = model(empty/negative)    [from negative]
+
+    Standard CFG: uncond + cfg * (cond - uncond)
+
+    This node rescales using concept_cfg instead of the KSampler cfg slider,
+    giving direct denoiser-level control over how strongly the model pursues
+    the concept+text direction.
+
+    concept_cfg=0.0  → uncond output (no guidance)
+    concept_cfg=1.0  → minimal guidance
+    concept_cfg=3.5  → standard (matches Flux default)
+    concept_cfg=7.0+ → amplified guidance
+
+    For best results, keep KSampler cfg at 1.0 and use concept_cfg as the
+    sole guidance control.
     """
     def cfg_function(args):
         cond = args["cond_denoised"]

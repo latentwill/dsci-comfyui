@@ -13,7 +13,6 @@ V2 Strength Strategies:
   - KinamixTimestepSchedule: Concept active for portion of denoising
   - KinamixNoiseCorrupt: Destroy concept direction with noise
   - KinamixGatedAttn1Apply + KinamixGatedAttn1Patch: K-scaling on attn1 (MMDiT)
-  - KinamixLatentBlend: Blend two KSampler outputs
   - KinamixConceptCFG: Override sampler CFG for concept guidance
 """
 
@@ -346,9 +345,12 @@ class KinamixVOnlyPatch:
 class KinamixTimestepSchedule:
     """Timestep Scheduling — concept active for a portion of denoising steps.
 
-    start=0.0 end=0.3 → structural influence only
+    Outputs multiple conditioning entries: text+concept (active during window)
+    and text-only (active outside window), so text guidance is always present.
+
+    start=0.0 end=0.3 → structural influence only (concept in early steps)
     start=0.0 end=1.0 → full influence
-    start=0.7 end=1.0 → texture influence only
+    start=0.7 end=1.0 → texture influence only (concept in late steps)
     """
 
     CATEGORY = "Kinamix/Embeddings"
@@ -486,53 +488,19 @@ class KinamixGatedAttn1Patch:
         return (patched,)
 
 
-class KinamixLatentBlend:
-    """Latent Blend — interpolate between concept and non-concept images.
-
-    Run KSampler twice (with/without concept), then blend the latents.
-    Guaranteed linear artistic control.
-
-    strength=0.0 → base image (no concept)
-    strength=0.5 → 50/50 blend
-    strength=1.0 → full concept image
-    """
-
-    CATEGORY = "Kinamix/Embeddings"
-    FUNCTION = "execute"
-    RETURN_TYPES = ("LATENT",)
-    RETURN_NAMES = ("latent",)
-
-    @classmethod
-    def INPUT_TYPES(s):
-        return {
-            "required": {
-                "base_latent": ("LATENT",),
-                "concept_latent": ("LATENT",),
-                "strength": ("FLOAT", {
-                    "default": 0.5, "min": 0.0, "max": 1.0,
-                    "step": 0.05, "round": 0.01,
-                }),
-            }
-        }
-
-    def execute(self, base_latent, concept_latent, strength):
-        from .scaling import apply_latent_blend
-        result = apply_latent_blend(base_latent, concept_latent, strength)
-        return (result,)
-
-
 class KinamixConceptCFG:
     """Concept CFG — direct concept guidance control at the denoiser level.
 
-    Overrides KSampler's cfg_scale with concept_cfg. Use with the DFG node
-    (positive=text+concept, negative=text-only).
+    Overrides KSampler's cfg with concept_cfg. Wire concept embedding into
+    POSITIVE (via Apply Embedding or DFG). Wire standard negative/empty
+    prompt into NEGATIVE (do NOT use DFG negative here).
 
-    concept_cfg=0.0  → no concept guidance
-    concept_cfg=1.0  → minimal concept
-    concept_cfg=3.5  → standard (matches default Qwen-Image cfg)
-    concept_cfg=7.0  → strong concept guidance
+    Set KSampler cfg to 1.0 and control guidance entirely with concept_cfg.
 
-    Note: This overrides KSampler's cfg slider.
+    concept_cfg=0.0  → no guidance (uncond output)
+    concept_cfg=1.0  → minimal concept+text guidance
+    concept_cfg=3.5  → standard (matches Flux default)
+    concept_cfg=7.0  → strong guidance
     """
 
     CATEGORY = "Kinamix/Embeddings"

@@ -11,7 +11,6 @@ from .nodes import (
     KinamixNoiseCorrupt,
     KinamixGatedAttn1Apply,
     KinamixGatedAttn1Patch,
-    KinamixLatentBlend,
     KinamixConceptCFG,
 )
 
@@ -26,7 +25,6 @@ NODE_CLASS_MAPPINGS = {
     "KinamixNoiseCorrupt": KinamixNoiseCorrupt,
     "KinamixGatedAttn1Apply": KinamixGatedAttn1Apply,
     "KinamixGatedAttn1Patch": KinamixGatedAttn1Patch,
-    "KinamixLatentBlend": KinamixLatentBlend,
     "KinamixConceptCFG": KinamixConceptCFG,
 }
 
@@ -41,7 +39,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "KinamixNoiseCorrupt": "Kinamix Noise Corrupt",
     "KinamixGatedAttn1Apply": "Kinamix Gated attn1 Apply",
     "KinamixGatedAttn1Patch": "Kinamix Gated attn1 Patch",
-    "KinamixLatentBlend": "Kinamix Latent Blend",
     "KinamixConceptCFG": "Kinamix Concept CFG",
 }
 
