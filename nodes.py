@@ -497,6 +497,52 @@ class KinamixDualKVApply:
         return (prepare_dual_kv(conditioning, embedding, strength),)
 
 
+class KinamixOutputDFG:
+    """Output DFG — perfectly linear concept strength via multi-conditioning.
+
+    Creates two conditioning entries and lets ComfyUI's calc_cond_batch blend
+    the model outputs:
+
+        Entry A: text + concept tokens, weight = strength
+        Entry B: text only,             weight = 1 - strength
+
+    The concept contribution is cfg * s * (ε_concept - ε_text) — perfectly
+    linear in s. No model patch required; works with any KSampler.
+
+    Trade-off: ~50% more compute than single-conditioning strategies because
+    two model passes are required (one per conditioning entry).
+
+    strength=0.0 → pure text (Entry B only)
+    strength=0.5 → equal blend
+    strength=1.0 → full concept (Entry A only)
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 0.5,
+                    "min": 0.0,
+                    "max": 1.0,
+                    "step": 0.05,
+                    "round": 0.01,
+                }),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength):
+        from .scaling import apply_output_dfg
+        return (apply_output_dfg(conditioning, embedding, strength),)
+
+
 class KinamixDualKVPatch:
     """Dual KV Model Patch — MMDiT-compatible concept attention gating.
 

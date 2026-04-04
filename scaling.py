@@ -295,3 +295,52 @@ def make_dual_kv_attn1_patch(num_concept: int, strength: float):
 
     return patch
 
+
+def apply_output_dfg(
+    conditioning: list,
+    embedding: dict,
+    strength: float,
+) -> list:
+    """Output DFG via multi-conditioning — perfectly linear concept strength.
+
+    Creates two conditioning entries per input entry and returns them as a
+    flat list. ComfyUI's calc_cond_batch processes each entry with a separate
+    model pass and blends outputs weighted by their `strength` metadata:
+
+        ε_blend = s * ε_concept + (1-s) * ε_text
+
+    The concept contribution is cfg * s * (ε_concept - ε_text) — perfectly
+    linear in s. No model patch required.
+
+    Entry A: text + concept tokens, meta["strength"] = strength
+    Entry B: text only,             meta["strength"] = 1.0 - strength
+
+    At strength=0: only Entry B contributes (pure text).
+    At strength=1: only Entry A contributes (full concept).
+
+    Cost: ~50% more compute than single-conditioning strategies because two
+    model passes are needed.
+    """
+    _validate_dims(conditioning, embedding)
+
+    result = []
+    num_concept = embedding["tokens"].shape[0]
+
+    for cond_tensor, metadata in conditioning:
+        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
+
+        # Entry A: text + concept tokens at full strength
+        meta_a = copy.deepcopy(metadata)
+        combined = torch.cat([cond_tensor, tokens], dim=1)
+        meta_a["strength"] = strength
+        _extend_masks(meta_a, num_concept, cond_tensor.device, cond_tensor.dtype)
+        result.append((combined, meta_a))
+
+        # Entry B: text only, complementary strength
+        meta_b = copy.deepcopy(metadata)
+        meta_b["strength"] = 1.0 - strength
+        result.append((cond_tensor, meta_b))
+
+    return result
+

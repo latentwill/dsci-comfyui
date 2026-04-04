@@ -12,6 +12,7 @@ from .nodes import (
     KinamixGatedAttn1Patch,
     KinamixDualKVApply,
     KinamixDualKVPatch,
+    KinamixOutputDFG,
 )
 
 NODE_CLASS_MAPPINGS = {
@@ -26,6 +27,7 @@ NODE_CLASS_MAPPINGS = {
     "KinamixGatedAttn1Patch": KinamixGatedAttn1Patch,
     "KinamixDualKVApply": KinamixDualKVApply,
     "KinamixDualKVPatch": KinamixDualKVPatch,
+    "KinamixOutputDFG": KinamixOutputDFG,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -40,6 +42,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "KinamixGatedAttn1Patch": "Kinamix Gated attn1 Patch",
     "KinamixDualKVApply": "Kinamix Dual KV Apply",
     "KinamixDualKVPatch": "Kinamix Dual KV Patch",
+    "KinamixOutputDFG": "Kinamix Output DFG",
 }
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
