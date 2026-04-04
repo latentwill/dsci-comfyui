@@ -406,3 +406,77 @@ class KinamixNoiseCorrupt:
         from .scaling import apply_noise_corrupt
         result = apply_noise_corrupt(conditioning, embedding, strength, seed)
         return (result,)
+
+
+class KinamixGatedAttn1Apply:
+    """Gated attn1 Apply — prepare concept embedding for MMDiT attention gating.
+
+    Must be paired with Kinamix Gated attn1 Patch on the model pathway.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 0.5, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
+                }),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength):
+        from .scaling import prepare_gated_attn1
+        result = prepare_gated_attn1(conditioning, embedding, strength)
+        return (result,)
+
+
+class KinamixGatedAttn1Patch:
+    """Gated attn1 Model Patch — MMDiT-compatible concept attention gating.
+
+    Patches attn1 (joint attention) to scale concept K vectors by strength.
+    Handles both 3D and 4D tensors for MMDiT compatibility.
+    Requires conditioning prepared by Kinamix Gated attn1 Apply.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("MODEL",)
+    RETURN_NAMES = ("model",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "conditioning": ("CONDITIONING",),
+            }
+        }
+
+    def execute(self, model, conditioning):
+        from .scaling import make_gated_attn1_patch
+
+        _, metadata = conditioning[0]
+        num_concept = metadata.get("kinamix_num_concept", 0)
+        strength = metadata.get("kinamix_gated_attn1_strength", 1.0)
+
+        if num_concept == 0:
+            print("[Kinamix Gated attn1] Warning: no concept tokens found. "
+                  "Use Kinamix Gated attn1 Apply first.")
+            return (model,)
+
+        print(f"[Kinamix Gated attn1] Patching attn1: {num_concept} concept tokens, "
+              f"strength={strength:.3f}")
+
+        patched = model.clone()
+        patch_fn = make_gated_attn1_patch(num_concept, strength)
+        patched.set_model_attn1_patch(patch_fn)
+
+        return (patched,)

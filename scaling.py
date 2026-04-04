@@ -183,3 +183,55 @@ def apply_noise_corrupt(
 
     return result
 
+
+def prepare_gated_attn1(
+    conditioning: list,
+    embedding: dict,
+    strength: float,
+) -> list:
+    """Prepare conditioning for Gated attn1 model patch.
+
+    Appends concept tokens at FULL strength. Stores metadata the
+    attn1 patch needs to identify and gate concept positions.
+    Must be paired with KinamixGatedAttn1Patch on the model pathway.
+    """
+    _validate_dims(conditioning, embedding)
+
+    result = copy.deepcopy(conditioning)
+    num_concept = embedding["tokens"].shape[0]
+
+    for i, (cond_tensor, metadata) in enumerate(result):
+        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
+
+        combined = torch.cat([cond_tensor, tokens], dim=1)
+
+        metadata["kinamix_num_concept"] = num_concept
+        metadata["kinamix_gated_attn1_strength"] = strength
+
+        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
+        result[i] = (combined, metadata)
+
+    return result
+
+
+def make_gated_attn1_patch(num_concept: int, strength: float):
+    """Create an attn1 patch that gates concept tokens via K-scaling.
+
+    Scales concept K vectors by strength. Handles both 3D [B, seq, D]
+    and 4D [B, heads, seq, D] tensors from MMDiT joint attention.
+
+    K-scaling is safer than attention replacement for joint attention
+    where image self-attention must not be disrupted.
+    """
+    def patch(q, k, v, extra_options):
+        k = k.clone()
+
+        if k.ndim == 4:
+            k[:, :, -num_concept:, :] *= strength
+        else:
+            k[:, -num_concept:, :] *= strength
+
+        return (q, k, v)
+
+    return patch

@@ -9,6 +9,8 @@ from .nodes import (
     KinamixVOnlyPatch,
     KinamixTimestepSchedule,
     KinamixNoiseCorrupt,
+    KinamixGatedAttn1Apply,
+    KinamixGatedAttn1Patch,
 )
 
 NODE_CLASS_MAPPINGS = {
@@ -20,6 +22,8 @@ NODE_CLASS_MAPPINGS = {
     "KinamixVOnlyPatch": KinamixVOnlyPatch,
     "KinamixTimestepSchedule": KinamixTimestepSchedule,
     "KinamixNoiseCorrupt": KinamixNoiseCorrupt,
+    "KinamixGatedAttn1Apply": KinamixGatedAttn1Apply,
+    "KinamixGatedAttn1Patch": KinamixGatedAttn1Patch,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -31,6 +35,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "KinamixVOnlyPatch": "Kinamix V-Only Patch",
     "KinamixTimestepSchedule": "Kinamix Timestep Schedule",
     "KinamixNoiseCorrupt": "Kinamix Noise Corrupt",
+    "KinamixGatedAttn1Apply": "Kinamix Gated attn1 Apply",
+    "KinamixGatedAttn1Patch": "Kinamix Gated attn1 Patch",
 }
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
