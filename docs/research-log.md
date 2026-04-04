@@ -122,10 +122,10 @@ Strategies that operate post-softmax or avoid the softmax problem entirely:
 | Strategy | Where | Mechanism | Extra Cost | Priority |
 |---|---|---|---|---|
 | **Timestep Scheduling** | Conditioning | Concept at full strength for N% of steps, absent for rest. Binary per-step, smooth accumulation. Early=composition, late=detail. | 0 | High |
-| **Noise Corruption** | attn1_patch (K vectors) | Inject calibrated noise into concept K vectors to disrupt directional coherence. SNR mapping controls effective strength. | 0 | Medium |
-| **Gated attn1** | attn1_replace | Post-softmax gating with renormalization, migrated from attn2 (Exp 5). Numerically verified best linearity. | ~0 | High |
-| **Latent Blend** | Post-generation | Generate with and without concept, blend in latent space. | 2x | Low |
-| **CFG Decomposition** | Custom sampler | Three passes: uncond, text-only, text+concept. Decompose in noise space. Provably linear, supports extrapolation (cfg_concept > 1 amplifies, < 0 inverts). | ~2x (1.3x with caching) | High |
+| **Noise Corruption** | Conditioning space | Corrupt concept tokens with norm-matched Gaussian noise to destroy directional coherence. Seeded for reproducibility. | 0 | Medium |
+| **Gated attn1** | attn1_patch (K-scaling) | Scale concept K vectors by strength in joint attention. Safer than attention replacement — preserves image self-attention. | ~0 | High |
+| **Latent Blend** | Post-generation | Generate with and without concept, blend latents. Guaranteed linear. | 2x | Low |
+| **CFG Decomposition** | Sampler CFG function | Override KSampler cfg with concept_cfg. When paired with DFG node (positive=text+concept, negative=text-only), guidance direction IS concept contribution. | ~0 | High |
 
 ---
 

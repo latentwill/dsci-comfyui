@@ -2,7 +2,12 @@
 """Strength scaling strategies for Kinamix DSCI concept embeddings.
 
 Strategies for smooth concept strength control:
-  - V-Only: Value-only scaling via model attention patch
+  - V-Only: Value-only scaling via model attention patch (attn2)
+  - Timestep Schedule: Concept active for a portion of denoising steps
+  - Noise Corrupt: Destroy concept direction with norm-matched noise
+  - Gated attn1: K-scaling in joint attention (MMDiT compatible)
+  - Latent Blend: Interpolate between concept/no-concept sampler outputs
+  - Concept CFG: Override sampler CFG for concept-specific guidance
 """
 
 import copy

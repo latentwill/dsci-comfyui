@@ -64,6 +64,21 @@ class TestNoiseCorrupt:
         for i in range(len(sims) - 1):
             assert sims[i] <= sims[i + 1] + 0.05, f"Non-monotonic: {sims}"
 
+    def test_noise_norm_matches_concept_norm(self, make_conditioning, make_embedding_dict):
+        """At strength=0, noise norms should be in same ballpark as concept token norms."""
+        original = torch.randn(4, 3584) * 3.0
+        conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
+        embedding = make_embedding_dict(token_values=original)
+        from scaling import apply_noise_corrupt
+        result = apply_noise_corrupt(conditioning, embedding, strength=0.0, seed=42)
+        cond_tensor, _ = result[0]
+        concept_positions = cond_tensor[:, 32:, :].squeeze(0)
+        original_norms = original.norm(dim=-1)
+        result_norms = concept_positions.norm(dim=-1)
+        for i in range(4):
+            assert result_norms[i] > original_norms[i] * 0.3
+            assert result_norms[i] < original_norms[i] * 3.0
+
     def test_text_tokens_unchanged(self, make_conditioning, make_embedding_dict):
         conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
         original_text = conditioning[0][0].clone()

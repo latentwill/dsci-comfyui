@@ -33,6 +33,16 @@ class TestTimestepSchedule:
         _, metadata = result[0]
         assert metadata["end_percent"] == pytest.approx(0.3)
 
+    def test_full_range_no_restriction(self, make_conditioning, make_embedding_dict):
+        """start=0.0 end=1.0 means concept active for entire denoising."""
+        conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
+        embedding = make_embedding_dict(num_tokens=4, hidden_dim=3584)
+        from scaling import apply_timestep_schedule
+        result = apply_timestep_schedule(conditioning, embedding, start_percent=0.0, end_percent=1.0)
+        _, metadata = result[0]
+        assert metadata["start_percent"] == pytest.approx(0.0)
+        assert metadata["end_percent"] == pytest.approx(1.0)
+
     def test_output_shape(self, make_conditioning, make_embedding_dict):
         conditioning = make_conditioning(batch_size=1, seq_len=77, hidden_dim=3584)
         embedding = make_embedding_dict(num_tokens=5, hidden_dim=3584)

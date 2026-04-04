@@ -1,16 +1,20 @@
 """ComfyUI V1 nodes for Kinamix DSCI concept embeddings.
 
-Nodes:
-  - KinamixLoadEmbedding: Load a single .safetensors/.pt embedding
-  - KinamixApplyEmbedding: Inject concept tokens into conditioning
-  - KinamixCFGDecomp: Split into positive (text+concept) and negative (text-only)
-  - KinamixMultiEmbedding: Load and blend multiple embeddings with per-embedding strength
+Core nodes:
+  - KinamixLoadEmbedding: Load a .safetensors/.pt embedding
+  - KinamixApplyEmbedding: Inject concept tokens into conditioning (DFG interpolation)
+  - KinamixDFG: Decomposed Flow Guidance (positive/negative split)
+  - KinamixMultiEmbedding: Load and blend multiple embeddings
 
-CFG Decomposition Workflow:
-  CLIP Encode → KinamixCFGDecomp → positive/negative → KSampler
-  Set KSampler cfg_scale = concept_scale (sweet spot 3.5)
+V-Only (model patch):
+  - KinamixVOnlyApply + KinamixVOnlyPatch: K-zero + V-scale on attn2
 
-  v_guided = v_text + cfg * (v_concept - v_text)
+V2 Strength Strategies:
+  - KinamixTimestepSchedule: Concept active for portion of denoising
+  - KinamixNoiseCorrupt: Destroy concept direction with noise
+  - KinamixGatedAttn1Apply + KinamixGatedAttn1Patch: K-scaling on attn1 (MMDiT)
+  - KinamixLatentBlend: Blend two KSampler outputs
+  - KinamixConceptCFG: Override sampler CFG for concept guidance
 """
 
 import copy
