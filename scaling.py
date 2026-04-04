@@ -109,3 +109,37 @@ def make_v_only_attn_patch(num_concept: int, strength: float):
 
     return patch
 
+
+def apply_timestep_schedule(
+    conditioning: list,
+    embedding: dict,
+    start_percent: float,
+    end_percent: float,
+) -> list:
+    """Append concept tokens and restrict them to a denoising timestep range.
+
+    Concept tokens are appended at full strength. ComfyUI's sampler respects
+    start_percent/end_percent in conditioning metadata — the concept is only
+    active during that portion of denoising.
+
+    Early steps control composition/structure. Late steps control texture/detail.
+    """
+    _validate_dims(conditioning, embedding)
+
+    result = copy.deepcopy(conditioning)
+    num_concept = embedding["tokens"].shape[0]
+
+    for i, (cond_tensor, metadata) in enumerate(result):
+        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
+
+        combined = torch.cat([cond_tensor, tokens], dim=1)
+
+        metadata["start_percent"] = start_percent
+        metadata["end_percent"] = end_percent
+
+        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
+        result[i] = (combined, metadata)
+
+    return result
+

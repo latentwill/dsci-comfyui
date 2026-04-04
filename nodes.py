@@ -338,3 +338,38 @@ class KinamixVOnlyPatch:
 
         return (patched,)
 
+
+class KinamixTimestepSchedule:
+    """Timestep Scheduling — concept active for a portion of denoising steps.
+
+    start=0.0 end=0.3 → structural influence only
+    start=0.0 end=1.0 → full influence
+    start=0.7 end=1.0 → texture influence only
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "start_percent": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
+                }),
+                "end_percent": ("FLOAT", {
+                    "default": 0.5, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
+                }),
+            }
+        }
+
+    def execute(self, conditioning, embedding, start_percent, end_percent):
+        from .scaling import apply_timestep_schedule
+        result = apply_timestep_schedule(conditioning, embedding, start_percent, end_percent)
+        return (result,)
