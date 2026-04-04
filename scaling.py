@@ -1,56 +1,15 @@
 # scaling.py
 """Strength scaling strategies for Kinamix DSCI concept embeddings.
 
-Three strategies for smooth concept strength control:
-  - SLERP: Spherical interpolation (norm-preserving rotation)
-  - Ortho: Orthogonal projection decomposition (concept isolation)
+Strategies for smooth concept strength control:
   - V-Only: Value-only scaling via model attention patch
+  - Gated: Post-softmax attention gating for linear strength control
 """
 
 import copy
 
 import torch
 import torch.nn.functional as F
-
-
-def slerp(t: float, v0: torch.Tensor, v1: torch.Tensor) -> torch.Tensor:
-    """Spherical linear interpolation between v0 and v1.
-
-    Interpolates along the great circle on the hypersphere, preserving
-    vector magnitude. Falls back to linear interpolation when vectors
-    are nearly parallel (angle < 1e-6) to avoid division by zero.
-
-    Args:
-        t: Interpolation factor, 0.0 = v0, 1.0 = v1
-        v0: Start vector(s), shape [..., D]
-        v1: End vector(s), shape [..., D]
-
-    Returns:
-        Interpolated vector(s), same shape as inputs
-    """
-    v0_norm = torch.nn.functional.normalize(v0, dim=-1)
-    v1_norm = torch.nn.functional.normalize(v1, dim=-1)
-
-    dot = (v0_norm * v1_norm).sum(dim=-1, keepdim=True).clamp(-1.0, 1.0)
-    omega = torch.acos(dot)
-
-    # Fallback to lerp for near-parallel vectors
-    sin_omega = torch.sin(omega)
-    near_parallel = sin_omega.abs() < 1e-6
-
-    # SLERP coefficients
-    coeff_v0 = torch.sin((1.0 - t) * omega) / sin_omega
-    coeff_v1 = torch.sin(t * omega) / sin_omega
-
-    # Lerp coefficients for fallback
-    coeff_v0 = torch.where(near_parallel, torch.ones_like(coeff_v0) * (1.0 - t), coeff_v0)
-    coeff_v1 = torch.where(near_parallel, torch.ones_like(coeff_v1) * t, coeff_v1)
-
-    # Interpolate direction, then scale magnitude
-    mag = v0.norm(dim=-1, keepdim=True) * (1.0 - t) + v1.norm(dim=-1, keepdim=True) * t
-    direction = coeff_v0 * v0_norm + coeff_v1 * v1_norm
-
-    return direction * mag
 
 
 def _validate_dims(conditioning, embedding):
@@ -76,101 +35,6 @@ def _extend_masks(metadata, num_concept, device, dtype):
                 mask.shape[0], num_concept, dtype=mask.dtype, device=mask.device
             )
             metadata[mask_key] = torch.cat([mask, ones], dim=1)
-
-
-def apply_slerp(
-    conditioning: list,
-    embedding: dict,
-    strength: float,
-) -> list:
-    """Apply concept embedding using spherical interpolation (SLERP).
-
-    For concept token positions, interpolates on the hypersphere between
-    the mean text token direction and the trained concept token direction.
-    Preserves vector magnitude — softmax responds to angular changes more
-    gradually than magnitude changes.
-
-    strength=0.0 → concept positions = text mean direction (no concept)
-    strength=1.0 → concept positions = original trained tokens (full concept)
-    """
-    _validate_dims(conditioning, embedding)
-
-    result = copy.deepcopy(conditioning)
-    num_concept = embedding["tokens"].shape[0]
-
-    for i, (cond_tensor, metadata) in enumerate(result):
-        # Text reference: mean of text token embeddings
-        text_mean = cond_tensor.mean(dim=1, keepdim=True)  # [B, 1, D]
-        text_ref = text_mean.expand(-1, num_concept, -1)  # [B, N, D]
-
-        # Concept tokens broadcast to batch
-        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
-        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
-
-        # SLERP between text reference and concept tokens
-        scaled_concept = slerp(strength, text_ref, tokens)
-
-        # Append to text conditioning
-        combined = torch.cat([cond_tensor, scaled_concept], dim=1)
-
-        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
-        result[i] = (combined, metadata)
-
-    return result
-
-
-def ortho_scale(
-    t: float, text_ref: torch.Tensor, concept: torch.Tensor
-) -> torch.Tensor:
-    """Scale only the perpendicular (concept-unique) component.
-
-    Decomposes concept into parallel (shared with text) and perpendicular
-    (unique to concept) components relative to text_ref. Returns:
-        text_ref + t * perpendicular
-
-    At t=0: pure text reference. At t=1: text + concept's unique contribution.
-    """
-    dot_ct = (concept * text_ref).sum(dim=-1, keepdim=True)
-    dot_tt = (text_ref * text_ref).sum(dim=-1, keepdim=True).clamp(min=1e-8)
-    parallel = (dot_ct / dot_tt) * text_ref
-    perp = concept - parallel
-    return text_ref + t * perp
-
-
-def apply_ortho(
-    conditioning: list,
-    embedding: dict,
-    strength: float,
-) -> list:
-    """Apply concept embedding using orthogonal projection decomposition.
-
-    Decomposes each concept token into the component parallel to the text
-    mean direction and the component perpendicular to it. Scales only the
-    perpendicular (concept-unique) component.
-
-    strength=0.0 → concept positions = text mean (no unique concept signal)
-    strength=1.0 → concept positions = text mean + full perpendicular component
-    """
-    _validate_dims(conditioning, embedding)
-
-    result = copy.deepcopy(conditioning)
-    num_concept = embedding["tokens"].shape[0]
-
-    for i, (cond_tensor, metadata) in enumerate(result):
-        text_mean = cond_tensor.mean(dim=1, keepdim=True)
-        text_ref = text_mean.expand(-1, num_concept, -1)
-
-        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
-        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
-
-        scaled_concept = ortho_scale(strength, text_ref, tokens)
-
-        combined = torch.cat([cond_tensor, scaled_concept], dim=1)
-
-        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
-        result[i] = (combined, metadata)
-
-    return result
 
 
 def prepare_v_only(
