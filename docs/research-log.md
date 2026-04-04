@@ -3,7 +3,7 @@
 **Project:** kinamix-embeddings-comfyui
 **Started:** 2026-04-03
 **Last Updated:** 2026-04-04
-**Status:** Active — V2 first results in, Noise Corruption most promising
+**Status:** Active — Hybrid v6 awaiting test, V3 attention-level strategies implemented (Exp 12-14) awaiting test
 
 ---
 
@@ -198,7 +198,46 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Iteration 5 test** | **FAILED — binary**, same as DFG Experiment 1. Barely any change from 0 to ~90%, then sudden full embedding lock-on. Softmax treats text-like tokens as text regardless of angular deviation. The ~6-30° rotation is not enough — softmax has very sharp angular discrimination for concept vs text. |
 | **Key insight** | Two approaches, opposite failure modes. Noise = genuine gradient but low-end interference. Text-mean = clean baseline but no gradient. Need BOTH: text-mean for clean endpoints, noise for mid-range novelty. |
 | **Iteration 6: Hybrid text-mean + noise bump** | `base = (1-s)*text_mean + s*concept` (direction), `noise_bump = 4*s*(1-s)*noise` (peaks at s=0.5, vanishes at endpoints). `token = base + noise_bump`. At s=0: text-mean, no noise → baseline. At s=0.5: half concept + max noise → novel, attracts softmax. At s=1.0: pure concept, no noise → clean. |
-| **Status** | Awaiting test of hybrid approach |
+| **Status** | **Awaiting test** of hybrid approach. If this also fails, conditioning-space approaches are exhausted and next strategies must intervene at or after the attention computation. |
+
+### Experiment 12: Dual KV Scaling on attn1 (2026-04-04)
+
+| | |
+|---|---|
+| **Date** | 2026-04-04 |
+| **Method** | Scale BOTH K and V vectors for concept tokens by strength in attn1: `k_concept *= s`, `v_concept *= s`. Double suppression. |
+| **Where** | Model patch — attn1_patch (joint attention, MMDiT compatible) |
+| **Mechanism** | Concept contribution ≈ s × f(s) where f(s) is softmax response. At s=0, both K=0 and V=0 guarantee exactly zero concept contribution — unlike K-only (Exp 11) which left ~13% residual via uniform attention on full-strength V vectors. |
+| **Expected curve** | s² compression at low end (0-0.25 may compress to near-baseline). Linear response near s=1. |
+| **Risk** | Low-end compression. Potential fix: power curve `effective = s^(1/curve)` to expand low end. |
+| **Status** | **AWAITING TEST** |
+| **Nodes** | Kinamix Dual KV Apply + Kinamix Dual KV Patch |
+
+### Experiment 13: Output DFG via Multi-Conditioning (2026-04-04)
+
+| | |
+|---|---|
+| **Date** | 2026-04-04 |
+| **Method** | Two conditioning entries — text+concept (weight=s) and text-only (weight=1-s) — blended by ComfyUI's `calc_cond_batch` at denoiser level. |
+| **Where** | Conditioning manipulation (no model patch) |
+| **Mechanism** | `ε_blended = s * ε_concept + (1-s) * ε_text`, then standard CFG. Concept contribution = `cfg * s * (ε_concept - ε_text)` — perfectly linear in s. No softmax anywhere in the scaling path. |
+| **Cost** | 50% compute increase (3 model passes per step vs 2) |
+| **Risk** | Depends on ComfyUI's `calc_cond_batch` behavior with different-length conditioning entries. Metadata `"strength"` key may not behave as expected in all sampler implementations. |
+| **Status** | **AWAITING TEST** |
+| **Node** | Kinamix Output DFG |
+
+### Experiment 14: Corridor-Gated KV (2026-04-04)
+
+| | |
+|---|---|
+| **Date** | 2026-04-04 |
+| **Method** | Per-token K+V gating where each concept token's gate is based on cosine distance from text-mean (distinctiveness). |
+| **Where** | Model patch — attn1_patch (joint attention, MMDiT compatible) |
+| **Mechanism** | Most distinctive tokens (color grading, film grain) activate first; generic tokens (scene composition) only at high strength. Gate = sigmoid((dist_normalized - (1-s)) / temperature) × s. Creates natural feature priority ordering. |
+| **Parameters** | temperature=0.15 (sigmoid sharpness), strength controls corridor width |
+| **Risk** | With only 5 tokens, threshold computation is coarse. Most distinctive ≠ most perceptually important (depends on DSCI training distribution). |
+| **Status** | **AWAITING TEST** |
+| **Nodes** | Kinamix Corridor KV Apply + Kinamix Corridor KV Patch |
 
 ---
 
@@ -206,13 +245,16 @@ This is a competition — tokens compete for attention mass based on angular sim
 
 | Strategy | Status | Result | Notes |
 |---|---|---|---|
-| **Noise Corruption (Hybrid v6)** | **Testing** | Text-mean + noise bump | Clean endpoints + mid-range novelty |
+| **Noise Corruption (Hybrid v6)** | **Testing** | Text-mean + noise bump | Awaiting test — clean endpoints + mid-range novelty |
 | ~~Noise (Gaussian only)~~ | Superseded | Sweet spot at ~0.42 but low-end colorful interference | Noise tokens act as "random concepts" |
 | ~~Text-mean only~~ | Failed | Binary (softmax ignores text-like tokens) | Same problem as DFG linear interpolation |
 | ~~Timestep Schedule~~ | Removed | Mid-denoise discontinuity | Binary on/off per step creates incoherence |
 | ~~Concept CFG~~ | Removed | Fundamentally broken | Can't separate text/concept guidance in CFG callback |
-| ~~Gated attn1~~ | Failed | Binary (exp(0)/Z baseline) | K-scaling alone can't eliminate attention |
+| ~~Gated attn1 (K-only)~~ | Failed | Binary (exp(0)/Z baseline) | K-scaling alone can't eliminate attention |
 | ~~Latent Blend~~ | Removed | Pixel crossfade, not useful | Deleted from codebase |
+| **Dual KV Scaling** | **Awaiting test** | K+V scaling on attn1 | Exp 12 — addresses K-only gap noted in Exp 11 |
+| **Corridor-Gated KV** | **Awaiting test** | Per-token distinctiveness + KV gating | Exp 14 — novel: glamin corridor geometry |
+| **Output DFG** | **Awaiting test** | Multi-conditioning output-level blend | Exp 13 — different from failed Exp 9 (uses calc_cond_batch, not cfg_function) |
 
 ---
 
@@ -223,3 +265,8 @@ This is a competition — tokens compete for attention mass based on angular sim
 - arXiv:2410.02710 — SteerDiff: Steering towards Safe Text-to-Image Diffusion Models
 - arXiv:2511.00103 — FreeSliders: Training-Free Concept Sliders
 - Gandikota et al. (ECCV 2024) — Concept Sliders: LoRA Adaptors for Precise Control in Diffusion Models
+- arXiv:2308.06721 — IP-Adapter: Text Compatible Image Prompt Adapter (decoupled cross-attention, smooth strength via output scaling)
+- Attention Interpolation for Text-to-Image Diffusion (NeurIPS 2024) — inner/outer interpolation of attention outputs
+- arXiv:2502.05606 — FreeBlend: Staged Feedback-Driven Interpolation (Feb 2025)
+- DiG: Gated Linear Attention for Diffusion (CVPR 2025) — removes softmax entirely via gated linear attention
+- Differential Diffusion (CGF 2025) — per-pixel strength maps
