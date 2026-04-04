@@ -3,7 +3,6 @@
 
 Strategies for smooth concept strength control:
   - V-Only: Value-only scaling via model attention patch (attn2)
-  - Timestep Schedule: Concept active for a portion of denoising steps
   - Noise Corrupt: Destroy concept direction with norm-matched noise
   - Gated attn1: K-scaling in joint attention (MMDiT compatible)
 """
@@ -113,89 +112,33 @@ def make_v_only_attn_patch(num_concept: int, strength: float):
     return patch
 
 
-def apply_timestep_schedule(
-    conditioning: list,
-    embedding: dict,
-    strength: float,
-) -> list:
-    """Schedule concept tokens for the final portion of denoising steps.
-
-    strength controls what fraction of denoising includes concept:
-      strength=0.0 → no concept (text-only for entire denoise)
-      strength=0.25 → concept in last 25% of steps (texture/detail only)
-      strength=0.50 → concept in last 50% of steps (moderate)
-      strength=0.75 → concept in last 75% (strong, includes some structure)
-      strength=1.0 → concept for entire denoise (full influence)
-
-    Concept activates from the END, not the start. This gives smooth
-    control because late steps have diminishing structural impact:
-    - Last 25%: only texture/surface detail
-    - Last 50%: moderate structural influence
-    - Last 75%: significant composition control
-    - 100%: full concept drives everything
-
-    Returns multiple conditioning entries so text guidance is always present.
-    """
-    _validate_dims(conditioning, embedding)
-
-    # At zero strength, return text-only — identical to no-embedding gen
-    if strength < 1e-6:
-        return copy.deepcopy(conditioning)
-
-    # Concept active from (1 - strength) to 1.0
-    concept_start = 1.0 - strength
-    concept_end = 1.0
-
-    result = []
-    num_concept = embedding["tokens"].shape[0]
-
-    for cond_tensor, metadata in conditioning:
-        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
-        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
-
-        # Entry 1: text+concept, active during scheduled window
-        concept_meta = copy.deepcopy(metadata)
-        combined = torch.cat([cond_tensor.clone(), tokens], dim=1)
-        concept_meta["start_percent"] = concept_start
-        concept_meta["end_percent"] = concept_end
-        _extend_masks(concept_meta, num_concept, cond_tensor.device, cond_tensor.dtype)
-        result.append((combined, concept_meta))
-
-        # Entry 2: text-only, active BEFORE the concept window
-        if concept_start > 1e-6:
-            before_meta = copy.deepcopy(metadata)
-            before_meta["start_percent"] = 0.0
-            before_meta["end_percent"] = concept_start
-            result.append((cond_tensor.clone(), before_meta))
-
-    return result
-
 
 def apply_noise_corrupt(
     conditioning: list,
     embedding: dict,
     strength: float,
     seed: int,
-    curve: float = 3.0,
+    curve: float = 1.25,
 ) -> list:
     """Corrupt concept tokens with norm-matched Gaussian noise.
 
     strength=1.0: original concept tokens (full concept).
     strength=0.0: no concept tokens (identical to no-embedding gen).
 
-    The `curve` parameter applies a power curve to spread the useful
-    range across the full slider. Softmax locks onto directional signal
-    at ~50% concept mix, so linear interpolation compresses the useful
-    range. With curve=3.0 (default):
-      slider 25% → 1.6% concept in mix (very subtle)
-      slider 50% → 12.5% concept in mix (light)
-      slider 75% → 42% concept in mix (moderate sweet spot)
-      slider 100% → 100% concept (full)
+    Three mechanisms work together:
+    1. Power curve: `effective = strength^curve` maps slider to useful range.
+       With curve=1.25 (default):
+         slider 25% → effective 0.18 (just above noise floor)
+         slider 50% → effective 0.42 (moderate sweet spot)
+         slider 75% → effective 0.69 (strong)
+         slider 100% → effective 1.0 (full)
+    2. Direction corruption: noise destroys angular signature softmax locks onto
+    3. Magnitude suppression: norms scale with effective strength so low-strength
+       tokens are invisible to softmax
 
-    Two mechanisms work together:
-    1. Direction corruption: noise destroys angular signature softmax locks onto
-    2. Magnitude suppression: norms scale with effective strength so low-strength
-       tokens are invisible to softmax (no "random concept" interference zone)
+    Noise floor (0.15): below this effective threshold, tokens are skipped
+    entirely. Noise-dominated tokens at visible magnitude create random
+    colorful interference — better to produce baseline than random art.
     """
     _validate_dims(conditioning, embedding)
 
@@ -203,8 +146,13 @@ def apply_noise_corrupt(
     if strength < 1e-6:
         return copy.deepcopy(conditioning)
 
-    # Apply power curve to spread useful range across full slider
+    # Apply power curve to map slider to useful range
     effective = strength ** curve
+
+    # Noise floor: below this, noise-dominated tokens create colorful
+    # interference rather than subtle concept. Skip entirely.
+    if effective < 0.15:
+        return copy.deepcopy(conditioning)
 
     result = copy.deepcopy(conditioning)
     num_concept = embedding["tokens"].shape[0]

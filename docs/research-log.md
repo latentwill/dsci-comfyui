@@ -122,12 +122,15 @@ This is a competition — tokens compete for attention mass based on angular sim
 | | |
 |---|---|
 | **Date** | 2026-04-04 |
-| **Method** | Concept tokens active for a scheduled portion of denoising steps (start_percent/end_percent). Text-only conditioning active outside the window. |
+| **Method** | Concept tokens active for a scheduled portion of denoising steps. Tried start-first, then end-first (concept in final N% of steps). |
 | **Where** | Conditioning metadata (ComfyUI start_percent/end_percent) |
-| **Result** | FAILED (initial) — green squares at all strengths except 100% |
-| **Why (initial)** | Original implementation set start/end_percent on the single conditioning entry containing both text+concept. Outside the window, the sampler had *zero* conditioning — no text, no concept. Green squares = no guidance. |
-| **Fix** | Now outputs multiple conditioning entries: text+concept (active during window) + text-only (active outside window). Text guidance always present. |
-| **Status** | FIXED — awaiting re-test |
+| **Result** | **FAILED — fundamental limitation** |
+| **V1 (start-first)** | Green squares — single conditioning entry, no text guidance outside window. |
+| **V2 (multi-entry)** | Fixed green squares, but 50-75% identical to 100% — early steps commit composition. |
+| **V3 (end-first)** | 0% correct. 25% barely visible (~5%). 50% showing but weak (~15-25%). 75% incoherent (giant face, green tint). 100% proper full embedding. |
+| **Why V3 fails** | Hard binary transition mid-denoise. At 75%, concept appears at step 25% — early enough to affect structure but late enough that text composition already committed. Model tries to reconcile two conflicting compositions → incoherence. Works for subtle texture (25-50%) but can't produce smooth 0-100% gradation. |
+| **Decision** | REMOVED from codebase. Timestep scheduling is fundamentally limited for concept strength control — the binary on/off per-step creates irreconcilable mid-denoise discontinuities. |
+| **Node structure** | `KinamixTimestepSchedule` node: single strength slider (0-1), called `apply_timestep_schedule()` in scaling.py. Generated multiple conditioning entries: text+concept (active during scheduled window) + text-only (active outside). |
 
 ### Experiment 8: Noise Corruption
 
@@ -185,9 +188,12 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Date** | 2026-04-04 |
 | **Iteration 1** | Added power curve `effective = strength^curve`. curve=2.0 still compressed — 75% slider = 56% concept (locked on). Bumped default to curve=3.0. |
 | **Iteration 2** | curve=3.0 test: 25% slider (effective 1.6%) produced wildly different random imagery (south american woman) instead of subtle concept. 50% slider matched old 25% (moderate). 75-100% nearly identical. |
-| **Root cause** | Noise tokens at full norm = "random concept." Softmax attends to random noise tokens just as hard as concept tokens. Direction corruption alone isn't enough — need magnitude suppression too. |
-| **Iteration 3** | Added `corrupted *= effective` — dual mechanism: direction corruption + magnitude suppression. Low-strength tokens are both noise-dominated AND tiny (invisible to softmax). |
-| **Status** | Awaiting re-test with dual mechanism (curve=3.0 + magnitude suppression) |
+| **Root cause** | Noise tokens at full norm = "random concept." Softmax attends to random noise tokens just as hard as concept tokens. Direction corruption alone isn't enough. |
+| **Iteration 3** | Added `corrupted *= effective` (magnitude suppression). Dual mechanism: direction + magnitude. |
+| **Iteration 3 test** | 25-50% = simplistic brightly colored drawings (not subtle concept — random noise interference at reduced-but-visible magnitude). **75% = gorgeous, halfway between embedding and baseline** (the sweet spot). 100% = full embedding. |
+| **Analysis** | Sweet spot at effective ~0.42. Below effective ~0.15, noise-dominated tokens at any visible magnitude create colorful interference. The "useful range" is effective 0.15-1.0. |
+| **Iteration 4** | curve=1.25 (puts sweet spot at slider 50%). Added noise floor=0.15 — below this effective, skip tokens entirely (baseline, no colorful interference). Slider 0-~20% = baseline, 25% = just above floor (subtle), 50% = sweet spot, 75% = strong, 100% = full. |
+| **Status** | Awaiting re-test with curve=1.25 + noise floor |
 
 ---
 
@@ -195,8 +201,8 @@ This is a competition — tokens compete for attention mass based on angular sim
 
 | Strategy | Status | Result | Notes |
 |---|---|---|---|
-| **Noise Corruption** | **BEST** | Genuine gradient, dual mechanism | Direction + magnitude suppression. Curve=3.0. |
-| Timestep Schedule | Redesigned | Awaiting re-test | End-first scheduling (late steps first) |
+| **Noise Corruption** | **BEST** | Sweet spot found at effective ~0.42 | curve=1.25 + noise floor + magnitude suppression |
+| ~~Timestep Schedule~~ | Removed | Mid-denoise discontinuity | Binary on/off per step creates incoherence at 50-90% |
 | ~~Concept CFG~~ | Removed | Fundamentally broken | Can't separate text/concept guidance in CFG callback |
 | Gated attn1 | **Failed** | Binary (exp(0)/Z baseline) | K-scaling alone can't eliminate attention |
 | ~~Latent Blend~~ | Removed | Pixel crossfade, not useful | Deleted from codebase |

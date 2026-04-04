@@ -10,7 +10,6 @@ V-Only (model patch):
   - KinamixVOnlyApply + KinamixVOnlyPatch: K-zero + V-scale on attn2
 
 V2 Strength Strategies:
-  - KinamixTimestepSchedule: Concept active for portion of denoising
   - KinamixNoiseCorrupt: Destroy concept direction with noise
   - KinamixGatedAttn1Apply + KinamixGatedAttn1Patch: K-scaling on attn1 (MMDiT)
 """
@@ -341,44 +340,6 @@ class KinamixVOnlyPatch:
         return (patched,)
 
 
-class KinamixTimestepSchedule:
-    """Timestep Scheduling — concept active for the final portion of denoising.
-
-    Concept activates from the END, not the start. Late steps control
-    texture/detail with diminishing structural impact, giving smoother
-    control than early-step scheduling.
-
-    strength=0.0  → no concept (text-only baseline)
-    strength=0.25 → concept in last 25% (texture only)
-    strength=0.50 → concept in last 50% (moderate)
-    strength=0.75 → concept in last 75% (strong)
-    strength=1.0  → concept for entire denoise (full)
-    """
-
-    CATEGORY = "Kinamix/Embeddings"
-    FUNCTION = "execute"
-    RETURN_TYPES = ("CONDITIONING",)
-    RETURN_NAMES = ("conditioning",)
-
-    @classmethod
-    def INPUT_TYPES(s):
-        return {
-            "required": {
-                "conditioning": ("CONDITIONING",),
-                "embedding": ("KINAMIX_EMBEDDING",),
-                "strength": ("FLOAT", {
-                    "default": 0.5, "min": 0.0, "max": 1.0,
-                    "step": 0.05, "round": 0.01,
-                }),
-            }
-        }
-
-    def execute(self, conditioning, embedding, strength):
-        from .scaling import apply_timestep_schedule
-        result = apply_timestep_schedule(conditioning, embedding, strength)
-        return (result,)
-
-
 class KinamixNoiseCorrupt:
     """Noise Corruption — destroy concept direction at low strength.
 
@@ -386,11 +347,10 @@ class KinamixNoiseCorrupt:
     strength=0.5 → moderate concept influence
     strength=1.0 → original concept tokens (full influence)
 
-    curve controls how the slider maps to actual concept mix.
-    Higher curve = more of the slider range in the subtle zone.
-    curve=2.0: 50% slider → 25% concept in mix (still compresses at top)
-    curve=3.0 (default): 50% slider → 12.5%, 75% → 42% (sweet spot)
-    curve=4.0: 50% slider → 6.25%, 75% → 31% (very spread)
+    curve controls how the slider maps to effective concept mix.
+    curve=1.0: linear (no remapping)
+    curve=1.25 (default): 50% slider → 42% effective (sweet spot)
+    curve=2.0: 50% slider → 25% effective (more compressed)
     """
 
     CATEGORY = "Kinamix/Embeddings"
@@ -410,8 +370,8 @@ class KinamixNoiseCorrupt:
                 }),
                 "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
                 "curve": ("FLOAT", {
-                    "default": 3.0, "min": 1.0, "max": 5.0,
-                    "step": 0.5, "round": 0.1,
+                    "default": 1.25, "min": 1.0, "max": 5.0,
+                    "step": 0.25, "round": 0.01,
                 }),
             }
         }
