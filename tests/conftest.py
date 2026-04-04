@@ -5,6 +5,10 @@ from __future__ import annotations
 import pytest
 import torch
 
+# Known encoder dimensions
+QWEN_IMAGE_DIM = 3584      # Qwen2.5-VL-7B
+FLUX2_KLEIN_9B_DIM = 12288  # Qwen3-8B stacked (3 × 4096, layers 9,18,27)
+
 
 @pytest.fixture
 def tmp_emb_dir(tmp_path):
@@ -21,6 +25,7 @@ def make_emb_file(tmp_emb_dir):
         method: str = "dsci",
         num_tokens: int = 4,
         hidden_dim: int = 3584,
+        encoder: str | None = None,
         token_values: torch.Tensor | None = None,
     ) -> str:
         if token_values is None:
@@ -30,6 +35,8 @@ def make_emb_file(tmp_emb_dir):
             "hidden_dim": hidden_dim,
             "tokens": token_values,
         }
+        if encoder is not None:
+            payload["encoder"] = encoder
         path = str(tmp_emb_dir / f"{name}.emb")
         torch.save(payload, path)
         return path
@@ -50,11 +57,19 @@ def make_embedding_dict():
     def _make(
         num_tokens: int = 4,
         hidden_dim: int = 3584,
+        encoder: str | None = None,
         token_values: torch.Tensor | None = None,
     ) -> dict:
         if token_values is None:
             token_values = torch.randn(num_tokens, hidden_dim)
-        return {"tokens": token_values, "method": "dsci", "name": "test_concept"}
+        return {
+            "tokens": token_values,
+            "method": "dsci",
+            "name": "test_concept",
+            "encoder": encoder,
+            "hidden_dim": hidden_dim,
+            "num_tokens": num_tokens,
+        }
 
     return _make
 

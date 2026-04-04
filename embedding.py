@@ -15,19 +15,38 @@ def load_embedding(path: str) -> dict:
     Supports:
         .safetensors — recommended, safe format (no arbitrary code execution)
         .pt — legacy torch.save format (backward compat)
+
+    Returns dict with keys:
+        tokens: Tensor [num_tokens, hidden_dim]
+        method: str ("dsci")
+        name: str (filename stem)
+        encoder: str | None (e.g. "qwen3-8b", "qwen2.5-vl")
+        hidden_dim: int
+        num_tokens: int
     """
     path = str(path)
     ext = Path(path).suffix.lower()
 
     if ext == ".safetensors":
         from safetensors.torch import load_file
+        from safetensors import safe_open
         data = load_file(path)
-        # safetensors stores flat tensors — reconstruct the dict
         tokens = data.get("tokens")
         if tokens is None:
             raise ValueError(f"No 'tokens' key found in safetensors file: {path}")
+        # Read safetensors metadata header
+        meta = {}
+        with safe_open(path, framework="pt") as f:
+            meta = f.metadata() or {}
         name = Path(path).stem
-        return {"tokens": tokens, "method": "dsci", "name": name}
+        return {
+            "tokens": tokens,
+            "method": meta.get("method", "dsci"),
+            "name": name,
+            "encoder": meta.get("encoder"),
+            "hidden_dim": tokens.shape[-1],
+            "num_tokens": tokens.shape[0],
+        }
 
     # Legacy .pt format
     try:
@@ -42,8 +61,16 @@ def load_embedding(path: str) -> dict:
         raise ValueError(
             f"Only DSCI embeddings are supported, got '{method}'"
         )
+    tokens = data["tokens"]
     name = Path(path).stem
-    return {"tokens": data["tokens"], "method": method, "name": name}
+    return {
+        "tokens": tokens,
+        "method": method,
+        "name": name,
+        "encoder": data.get("encoder"),
+        "hidden_dim": tokens.shape[-1],
+        "num_tokens": tokens.shape[0],
+    }
 
 
 def apply_embedding(
@@ -70,10 +97,23 @@ def apply_embedding(
 
     result = copy.deepcopy(conditioning)
     num_concept = embedding["tokens"].shape[0]
+    emb_dim = embedding["tokens"].shape[-1]
     token_norm = embedding["tokens"].norm().item()
 
-    print(f"[Kinamix] apply_embedding: {num_concept} tokens, strength={strength:.2f}, "
-          f"token_norm={token_norm:.4f}, mode=interpolation")
+    # Validate embedding dim matches conditioning dim
+    if conditioning:
+        cond_dim = conditioning[0][0].shape[-1]
+        if emb_dim != cond_dim:
+            encoder = embedding.get("encoder", "unknown")
+            raise ValueError(
+                f"Embedding dim {emb_dim} ({encoder}) doesn't match "
+                f"conditioning dim {cond_dim} — this embedding was "
+                f"trained for a different encoder"
+            )
+
+    print(f"[Kinamix] apply_embedding: {num_concept} tokens, dim={emb_dim}, "
+          f"strength={strength:.2f}, token_norm={token_norm:.4f}, "
+          f"encoder={embedding.get('encoder', 'unknown')}")
 
     for i, (cond_tensor, metadata) in enumerate(result):
         print(f"[Kinamix]   cond[{i}]: shape={list(cond_tensor.shape)}, "
