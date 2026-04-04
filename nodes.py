@@ -389,8 +389,9 @@ class KinamixNoiseCorrupt:
 
     curve controls how the slider maps to actual concept mix.
     Higher curve = more of the slider range in the subtle zone.
-    curve=2.0 (default): 50% slider → 25% concept in mix
-    curve=3.0 (aggressive): 50% slider → 12.5% concept in mix
+    curve=2.0: 50% slider → 25% concept in mix (still compresses at top)
+    curve=3.0 (default): 50% slider → 12.5%, 75% → 42% (sweet spot)
+    curve=4.0: 50% slider → 6.25%, 75% → 31% (very spread)
     """
 
     CATEGORY = "Kinamix/Embeddings"
@@ -410,7 +411,7 @@ class KinamixNoiseCorrupt:
                 }),
                 "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
                 "curve": ("FLOAT", {
-                    "default": 2.0, "min": 1.0, "max": 5.0,
+                    "default": 3.0, "min": 1.0, "max": 5.0,
                     "step": 0.5, "round": 0.1,
                 }),
             }

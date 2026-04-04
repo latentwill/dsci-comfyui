@@ -177,7 +177,7 @@ def apply_noise_corrupt(
     embedding: dict,
     strength: float,
     seed: int,
-    curve: float = 2.0,
+    curve: float = 3.0,
 ) -> list:
     """Corrupt concept tokens with norm-matched Gaussian noise.
 
@@ -186,11 +186,11 @@ def apply_noise_corrupt(
 
     The `curve` parameter applies a power curve to spread the useful
     range across the full slider. Softmax locks onto directional signal
-    nonlinearly, so linear interpolation compresses the useful range
-    into the bottom ~50%. With curve=2.0:
-      slider 25% → 6.25% concept in mix (subtle)
-      slider 50% → 25% concept in mix (moderate)
-      slider 75% → 56% concept in mix (strong)
+    at ~50% concept mix, so linear interpolation compresses the useful
+    range. With curve=3.0 (default):
+      slider 25% → 1.6% concept in mix (very subtle)
+      slider 50% → 12.5% concept in mix (light)
+      slider 75% → 42% concept in mix (moderate sweet spot)
       slider 100% → 100% concept (full)
 
     Unlike interpolation toward text-mean (which preserves cosine similarity),
