@@ -543,6 +543,93 @@ class KinamixOutputDFG:
         return (apply_output_dfg(conditioning, embedding, strength),)
 
 
+class KinamixCorridorKVApply:
+    """Corridor KV Apply — per-token gating based on cosine distance.
+
+    More distinctive concept tokens (further from text-mean direction)
+    get higher gates at lower strengths. Must be paired with
+    Kinamix Corridor KV Patch on the model pathway.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 0.5,
+                    "min": 0.0,
+                    "max": 1.0,
+                    "step": 0.05,
+                    "round": 0.01,
+                }),
+            },
+            "optional": {
+                "temperature": ("FLOAT", {
+                    "default": 0.15,
+                    "min": 0.01,
+                    "max": 1.0,
+                    "step": 0.05,
+                    "round": 0.01,
+                }),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength, temperature=0.15):
+        from .scaling import prepare_corridor_kv
+        return (prepare_corridor_kv(conditioning, embedding, strength, temperature),)
+
+
+class KinamixCorridorKVPatch:
+    """Corridor KV Model Patch — per-token gating in attn1.
+
+    Reads per-token gates from conditioning metadata and patches attn1
+    to scale each concept token's K and V by its individual gate value.
+    Requires conditioning prepared by Kinamix Corridor KV Apply.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("MODEL",)
+    RETURN_NAMES = ("model",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "conditioning": ("CONDITIONING",),
+            }
+        }
+
+    def execute(self, model, conditioning):
+        from .scaling import make_corridor_kv_attn1_patch
+
+        _, metadata = conditioning[0]
+        num_concept = metadata.get("kinamix_num_concept", 0)
+        gates = metadata.get("kinamix_corridor_gates", None)
+
+        if num_concept == 0 or gates is None:
+            print("[Kinamix Corridor KV] Warning: no concept tokens or gates found. "
+                  "Use Kinamix Corridor KV Apply first.")
+            return (model,)
+
+        print(f"[Kinamix Corridor KV] Patching attn1: {num_concept} concept tokens, "
+              f"gates={gates.squeeze().tolist()}")
+
+        patched = model.clone()
+        patch_fn = make_corridor_kv_attn1_patch(num_concept, gates)
+        patched.set_model_attn1_patch(patch_fn)
+
+        return (patched,)
+
+
 class KinamixDualKVPatch:
     """Dual KV Model Patch — MMDiT-compatible concept attention gating.
 

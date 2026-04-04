@@ -296,6 +296,83 @@ def make_dual_kv_attn1_patch(num_concept: int, strength: float):
     return patch
 
 
+def prepare_corridor_kv(
+    conditioning: list,
+    embedding: dict,
+    strength: float,
+    temperature: float = 0.15,
+) -> list:
+    """Prepare conditioning for Corridor-Gated KV model patch.
+
+    Per-token gating based on cosine distance from text-mean direction.
+    More distinctive tokens (further from text conditioning) get higher
+    gates at lower strengths. Stores per-token gates in metadata.
+
+    Must be paired with KinamixCorridorKVPatch on the model pathway.
+    """
+    _validate_dims(conditioning, embedding)
+
+    result = copy.deepcopy(conditioning)
+    num_concept = embedding["tokens"].shape[0]
+
+    for i, (cond_tensor, metadata) in enumerate(result):
+        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
+
+        # Compute text-mean direction
+        text_mean = cond_tensor.mean(dim=1, keepdim=True)  # [B, 1, D]
+
+        # Per-token cosine distance from text-mean
+        cos_sim = torch.nn.functional.cosine_similarity(tokens, text_mean, dim=-1)  # [B, num_concept]
+        distances = 1.0 - cos_sim  # higher = more distinctive
+
+        # Normalize to [0, 1]
+        dist_max = distances.max(dim=-1, keepdim=True).values.clamp(min=1e-8)
+        dist_normalized = distances / dist_max
+
+        # Corridor gate
+        threshold = 1.0 - strength
+        gates = torch.sigmoid((dist_normalized - threshold) / temperature) * strength
+
+        combined = torch.cat([cond_tensor, tokens], dim=1)
+        metadata["kinamix_num_concept"] = num_concept
+        metadata["kinamix_corridor_gates"] = gates
+        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
+        result[i] = (combined, metadata)
+
+    return result
+
+
+def make_corridor_kv_attn1_patch(num_concept: int, gates: torch.Tensor):
+    """Create an attn1 patch that gates concept tokens with per-token gates.
+
+    Each concept token gets an individual gate value from the gates tensor.
+    Scales BOTH K and V vectors per-token. Handles both 3D [B, seq, D]
+    and 4D [B, heads, seq, D] tensors from MMDiT joint attention.
+
+    Args:
+        num_concept: Number of concept token positions at end of sequence
+        gates: Per-token gate values, shape [B, num_concept]
+
+    Returns:
+        Callable(q, k, v, extra_options) -> (q, k, v)
+    """
+    def patch(q, k, v, extra_options):
+        k = k.clone()
+        v = v.clone()
+        if k.ndim == 4:
+            g = gates.view(gates.shape[0], 1, num_concept, 1)
+            k[:, :, -num_concept:, :] *= g
+            v[:, :, -num_concept:, :] *= g
+        else:
+            g = gates.view(gates.shape[0], num_concept, 1)
+            k[:, -num_concept:, :] *= g
+            v[:, -num_concept:, :] *= g
+        return (q, k, v)
+
+    return patch
+
+
 def apply_output_dfg(
     conditioning: list,
     embedding: dict,
