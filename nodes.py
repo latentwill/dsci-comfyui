@@ -1,16 +1,20 @@
 """ComfyUI V1 nodes for Kinamix DSCI concept embeddings.
 
-Nodes:
-  - KinamixLoadEmbedding: Load a single .safetensors/.pt embedding
-  - KinamixApplyEmbedding: Inject concept tokens into conditioning
-  - KinamixCFGDecomp: Split into positive (text+concept) and negative (text-only)
-  - KinamixMultiEmbedding: Load and blend multiple embeddings with per-embedding strength
+Core nodes:
+  - KinamixLoadEmbedding: Load a .safetensors/.pt embedding
+  - KinamixApplyEmbedding: Inject concept tokens into conditioning (DFG interpolation)
+  - KinamixDFG: Decomposed Flow Guidance (positive/negative split)
+  - KinamixMultiEmbedding: Load and blend multiple embeddings
 
-CFG Decomposition Workflow:
-  CLIP Encode → KinamixCFGDecomp → positive/negative → KSampler
-  Set KSampler cfg_scale = concept_scale (sweet spot 3.5)
+V-Only (model patch):
+  - KinamixVOnlyApply + KinamixVOnlyPatch: K-zero + V-scale on attn2
 
-  v_guided = v_text + cfg * (v_concept - v_text)
+V2 Strength Strategies:
+  - KinamixTimestepSchedule: Concept active for portion of denoising
+  - KinamixNoiseCorrupt: Destroy concept direction with noise
+  - KinamixGatedAttn1Apply + KinamixGatedAttn1Patch: K-scaling on attn1 (MMDiT)
+  - KinamixLatentBlend: Blend two KSampler outputs
+  - KinamixConceptCFG: Override sampler CFG for concept guidance
 """
 
 import copy
@@ -254,85 +258,6 @@ class KinamixMultiEmbedding:
         return (result,)
 
 
-class KinamixSlerp:
-    """Spherical interpolation — smooth concept strength via angular rotation.
-
-    Interpolates concept tokens on the hypersphere between the text mean
-    direction and the trained concept direction. Preserves embedding norm,
-    giving perceptually uniform strength response.
-
-    strength=0.0  → concept positions = text mean (no concept)
-    strength=0.5  → midpoint on great circle
-    strength=1.0  → original trained concept tokens
-    """
-
-    CATEGORY = "Kinamix/Embeddings"
-    FUNCTION = "execute"
-    RETURN_TYPES = ("CONDITIONING",)
-    RETURN_NAMES = ("conditioning",)
-
-    @classmethod
-    def INPUT_TYPES(s):
-        return {
-            "required": {
-                "conditioning": ("CONDITIONING",),
-                "embedding": ("KINAMIX_EMBEDDING",),
-                "strength": ("FLOAT", {
-                    "default": 0.5,
-                    "min": 0.0,
-                    "max": 1.0,
-                    "step": 0.05,
-                    "round": 0.01,
-                }),
-            }
-        }
-
-    def execute(self, conditioning, embedding, strength):
-        from .scaling import apply_slerp
-        result = apply_slerp(conditioning, embedding, strength)
-        return (result,)
-
-
-class KinamixOrtho:
-    """Orthogonal projection — isolate and scale concept's unique contribution.
-
-    Decomposes concept tokens into parallel (shared with text) and perpendicular
-    (concept-unique) components. Scales only the perpendicular part, giving
-    precise control over what the concept adds beyond text.
-
-    strength=0.0  → concept positions = text mean (no unique contribution)
-    strength=0.5  → half the concept's unique signal
-    strength=1.0  → text mean + full perpendicular component
-    strength>1.0  → amplified unique component (extrapolation)
-    """
-
-    CATEGORY = "Kinamix/Embeddings"
-    FUNCTION = "execute"
-    RETURN_TYPES = ("CONDITIONING",)
-    RETURN_NAMES = ("conditioning",)
-
-    @classmethod
-    def INPUT_TYPES(s):
-        return {
-            "required": {
-                "conditioning": ("CONDITIONING",),
-                "embedding": ("KINAMIX_EMBEDDING",),
-                "strength": ("FLOAT", {
-                    "default": 1.0,
-                    "min": 0.0,
-                    "max": 5.0,
-                    "step": 0.05,
-                    "round": 0.01,
-                }),
-            }
-        }
-
-    def execute(self, conditioning, embedding, strength):
-        from .scaling import apply_ortho
-        result = apply_ortho(conditioning, embedding, strength)
-        return (result,)
-
-
 class KinamixVOnlyApply:
     """V-Only Apply — prepare concept embedding for model patch.
 
@@ -418,16 +343,48 @@ class KinamixVOnlyPatch:
         return (patched,)
 
 
-class KinamixGatedApply:
-    """Post-Softmax Gating Apply — prepare concept embedding for attention gating.
+class KinamixTimestepSchedule:
+    """Timestep Scheduling — concept active for a portion of denoising steps.
 
-    Appends concept tokens at full strength and stores gating parameters
-    in conditioning metadata. Must be paired with Kinamix Gated Patch
-    on the model pathway for the strength to take effect.
+    start=0.0 end=0.3 → structural influence only
+    start=0.0 end=1.0 → full influence
+    start=0.7 end=1.0 → texture influence only
+    """
 
-    This achieves linear strength scaling by gating attention weights
-    AFTER softmax, then renormalizing. Numerically verified: strength
-    maps proportionally to concept attention mass across the full 0-1 range.
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "start_percent": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
+                }),
+                "end_percent": ("FLOAT", {
+                    "default": 0.5, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
+                }),
+            }
+        }
+
+    def execute(self, conditioning, embedding, start_percent, end_percent):
+        from .scaling import apply_timestep_schedule
+        result = apply_timestep_schedule(conditioning, embedding, start_percent, end_percent)
+        return (result,)
+
+
+class KinamixNoiseCorrupt:
+    """Noise Corruption — destroy concept direction at low strength.
+
+    strength=0.0 → pure noise (concept invisible to attention)
+    strength=0.5 → partial concept, fragmented influence
+    strength=1.0 → original concept tokens (full influence)
     """
 
     CATEGORY = "Kinamix/Embeddings"
@@ -442,30 +399,55 @@ class KinamixGatedApply:
                 "conditioning": ("CONDITIONING",),
                 "embedding": ("KINAMIX_EMBEDDING",),
                 "strength": ("FLOAT", {
-                    "default": 0.5,
-                    "min": 0.0,
-                    "max": 1.0,
-                    "step": 0.05,
-                    "round": 0.01,
+                    "default": 0.5, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
+                }),
+                "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength, seed):
+        from .scaling import apply_noise_corrupt
+        result = apply_noise_corrupt(conditioning, embedding, strength, seed)
+        return (result,)
+
+
+class KinamixGatedAttn1Apply:
+    """Gated attn1 Apply — prepare concept embedding for MMDiT attention gating.
+
+    Must be paired with Kinamix Gated attn1 Patch on the model pathway.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 0.5, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
                 }),
             }
         }
 
     def execute(self, conditioning, embedding, strength):
-        from .scaling import prepare_gated
-        result = prepare_gated(conditioning, embedding, strength)
+        from .scaling import prepare_gated_attn1
+        result = prepare_gated_attn1(conditioning, embedding, strength)
         return (result,)
 
 
-class KinamixGatedPatch:
-    """Post-Softmax Gating Model Patch — linear concept strength via attention gating.
+class KinamixGatedAttn1Patch:
+    """Gated attn1 Model Patch — MMDiT-compatible concept attention gating.
 
-    Replaces the model's cross-attention computation so that after softmax,
-    concept token attention weights are multiplied by strength and renormalized.
-    This gives perfectly linear strength control across the full 0-1 range.
-
-    Requires conditioning prepared by Kinamix Gated Apply.
-    Same topology as IP-Adapter — patches MODEL, compatible with any KSampler.
+    Patches attn1 (joint attention) to scale concept K vectors by strength.
+    Handles both 3D and 4D tensors for MMDiT compatibility.
+    Requires conditioning prepared by Kinamix Gated attn1 Apply.
     """
 
     CATEGORY = "Kinamix/Embeddings"
@@ -483,89 +465,100 @@ class KinamixGatedPatch:
         }
 
     def execute(self, model, conditioning):
-        import math
-        import torch
-        import torch.nn.functional as F
-        from .scaling import make_gated_attn_replace
+        from .scaling import make_gated_attn1_patch
 
-        # Read gated params from conditioning metadata
         _, metadata = conditioning[0]
         num_concept = metadata.get("kinamix_num_concept", 0)
-        strength = metadata.get("kinamix_gated_strength", 1.0)
+        strength = metadata.get("kinamix_gated_attn1_strength", 1.0)
 
         if num_concept == 0:
-            print("[Kinamix Gated Patch] Warning: no concept tokens found in conditioning. "
-                  "Make sure to use Kinamix Gated Apply first.")
+            print("[Kinamix Gated attn1] Warning: no concept tokens found. "
+                  "Use Kinamix Gated attn1 Apply first.")
             return (model,)
 
-        print(f"[Kinamix Gated Patch] Patching attention: {num_concept} concept tokens, "
+        print(f"[Kinamix Gated attn1] Patching attn1: {num_concept} concept tokens, "
               f"strength={strength:.3f}")
 
         patched = model.clone()
-        gated_fn = make_gated_attn_replace(num_concept, strength)
+        patch_fn = make_gated_attn1_patch(num_concept, strength)
+        patched.set_model_attn1_patch(patch_fn)
 
-        try:
-            # Try to discover block structure from the model
-            model_inner = patched.model
-            blocks_patched = 0
+        return (patched,)
 
-            # MMDiT / DiT models: check for transformer blocks
-            if hasattr(model_inner, 'diffusion_model'):
-                diff_model = model_inner.diffusion_model
 
-                # Try common MMDiT block structures
-                for attr_name in ['double_blocks', 'joint_blocks',
-                                  'transformer_blocks', 'blocks']:
-                    blocks = getattr(diff_model, attr_name, None)
-                    if blocks is not None:
-                        for i in range(len(blocks)):
-                            patched.set_model_attn2_replace(gated_fn, attr_name, i)
-                            blocks_patched += 1
-                        break
+class KinamixLatentBlend:
+    """Latent Blend — interpolate between concept and non-concept images.
 
-                # UNet-style: input_blocks, middle_block, output_blocks
-                if blocks_patched == 0:
-                    for block_name in ['input', 'middle', 'output']:
-                        block_list = getattr(diff_model, f'{block_name}_blocks',
-                                           getattr(diff_model, f'{block_name}_block', None))
-                        if block_list is not None:
-                            count = len(block_list) if hasattr(block_list, '__len__') else 1
-                            for i in range(count):
-                                try:
-                                    patched.set_model_attn2_replace(gated_fn, block_name, i)
-                                    blocks_patched += 1
-                                except Exception:
-                                    pass
+    Run KSampler twice (with/without concept), then blend the latents.
+    Guaranteed linear artistic control.
 
-            if blocks_patched > 0:
-                print(f"[Kinamix Gated Patch] Registered attn2_replace on {blocks_patched} blocks")
-            else:
-                # Fallback: use attn2_patch with logit-bias approximation
-                print("[Kinamix Gated Patch] Could not enumerate blocks for attn2_replace. "
-                      "Falling back to attn2_patch with logit-bias approximation.")
-                bias = 10.0 * (strength - 1.0) if strength > 0 else -100.0
+    strength=0.0 → base image (no concept)
+    strength=0.5 → 50/50 blend
+    strength=1.0 → full concept image
+    """
 
-                def logit_bias_patch(q, k, v, extra_options):
-                    k = k.clone()
-                    v = v.clone()
-                    if strength == 0.0:
-                        k[:, -num_concept:, :] = 0
-                        v[:, -num_concept:, :] = 0
-                    else:
-                        k_scale = math.exp(max(bias, -20.0))
-                        k[:, -num_concept:, :] *= k_scale
-                        v[:, -num_concept:, :] *= strength
-                    return (q, k, v)
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("LATENT",)
+    RETURN_NAMES = ("latent",)
 
-                patched.set_model_attn2_patch(logit_bias_patch)
-                print(f"[Kinamix Gated Patch] Fallback: logit-bias patch applied "
-                      f"(k_scale={math.exp(max(bias, -20.0)):.6f})")
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "base_latent": ("LATENT",),
+                "concept_latent": ("LATENT",),
+                "strength": ("FLOAT", {
+                    "default": 0.5, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
+                }),
+            }
+        }
 
-        except Exception as e:
-            print(f"[Kinamix Gated Patch] Error during block discovery: {e}")
-            print("[Kinamix Gated Patch] Falling back to V-Only patch behavior")
-            from .scaling import make_v_only_attn_patch
-            patch_fn = make_v_only_attn_patch(num_concept, strength)
-            patched.set_model_attn2_patch(patch_fn)
+    def execute(self, base_latent, concept_latent, strength):
+        from .scaling import apply_latent_blend
+        result = apply_latent_blend(base_latent, concept_latent, strength)
+        return (result,)
+
+
+class KinamixConceptCFG:
+    """Concept CFG — direct concept guidance control at the denoiser level.
+
+    Overrides KSampler's cfg_scale with concept_cfg. Use with the DFG node
+    (positive=text+concept, negative=text-only).
+
+    concept_cfg=0.0  → no concept guidance
+    concept_cfg=1.0  → minimal concept
+    concept_cfg=3.5  → standard (matches default Qwen-Image cfg)
+    concept_cfg=7.0  → strong concept guidance
+
+    Note: This overrides KSampler's cfg slider.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("MODEL",)
+    RETURN_NAMES = ("model",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "concept_cfg": ("FLOAT", {
+                    "default": 3.5, "min": 0.0, "max": 30.0,
+                    "step": 0.5, "round": 0.1,
+                }),
+            }
+        }
+
+    def execute(self, model, concept_cfg):
+        from .scaling import make_concept_cfg_function
+
+        print(f"[Kinamix Concept CFG] Setting concept guidance scale: {concept_cfg:.1f}")
+
+        patched = model.clone()
+        cfg_fn = make_concept_cfg_function(concept_cfg)
+        patched.set_model_sampler_cfg_function(cfg_fn)
 
         return (patched,)

@@ -5,12 +5,14 @@ from .nodes import (
     KinamixApplyEmbedding,
     KinamixDFG,
     KinamixMultiEmbedding,
-    KinamixSlerp,
-    KinamixOrtho,
     KinamixVOnlyApply,
     KinamixVOnlyPatch,
-    KinamixGatedApply,
-    KinamixGatedPatch,
+    KinamixTimestepSchedule,
+    KinamixNoiseCorrupt,
+    KinamixGatedAttn1Apply,
+    KinamixGatedAttn1Patch,
+    KinamixLatentBlend,
+    KinamixConceptCFG,
 )
 
 NODE_CLASS_MAPPINGS = {
@@ -18,12 +20,14 @@ NODE_CLASS_MAPPINGS = {
     "KinamixApplyEmbedding": KinamixApplyEmbedding,
     "KinamixDFG": KinamixDFG,
     "KinamixMultiEmbedding": KinamixMultiEmbedding,
-    "KinamixSlerp": KinamixSlerp,
-    "KinamixOrtho": KinamixOrtho,
     "KinamixVOnlyApply": KinamixVOnlyApply,
     "KinamixVOnlyPatch": KinamixVOnlyPatch,
-    "KinamixGatedApply": KinamixGatedApply,
-    "KinamixGatedPatch": KinamixGatedPatch,
+    "KinamixTimestepSchedule": KinamixTimestepSchedule,
+    "KinamixNoiseCorrupt": KinamixNoiseCorrupt,
+    "KinamixGatedAttn1Apply": KinamixGatedAttn1Apply,
+    "KinamixGatedAttn1Patch": KinamixGatedAttn1Patch,
+    "KinamixLatentBlend": KinamixLatentBlend,
+    "KinamixConceptCFG": KinamixConceptCFG,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -31,12 +35,14 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "KinamixApplyEmbedding": "Apply Kinamix Embedding",
     "KinamixDFG": "Kinamix DFG",
     "KinamixMultiEmbedding": "Kinamix Multi Embedding",
-    "KinamixSlerp": "Kinamix SLERP",
-    "KinamixOrtho": "Kinamix Ortho",
     "KinamixVOnlyApply": "Kinamix V-Only Apply",
     "KinamixVOnlyPatch": "Kinamix V-Only Patch",
-    "KinamixGatedApply": "Kinamix Gated Apply",
-    "KinamixGatedPatch": "Kinamix Gated Patch",
+    "KinamixTimestepSchedule": "Kinamix Timestep Schedule",
+    "KinamixNoiseCorrupt": "Kinamix Noise Corrupt",
+    "KinamixGatedAttn1Apply": "Kinamix Gated attn1 Apply",
+    "KinamixGatedAttn1Patch": "Kinamix Gated attn1 Patch",
+    "KinamixLatentBlend": "Kinamix Latent Blend",
+    "KinamixConceptCFG": "Kinamix Concept CFG",
 }
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
