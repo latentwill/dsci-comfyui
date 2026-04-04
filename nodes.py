@@ -515,3 +515,46 @@ class KinamixLatentBlend:
         from .scaling import apply_latent_blend
         result = apply_latent_blend(base_latent, concept_latent, strength)
         return (result,)
+
+
+class KinamixConceptCFG:
+    """Concept CFG — direct concept guidance control at the denoiser level.
+
+    Overrides KSampler's cfg_scale with concept_cfg. Use with the DFG node
+    (positive=text+concept, negative=text-only).
+
+    concept_cfg=0.0  → no concept guidance
+    concept_cfg=1.0  → minimal concept
+    concept_cfg=3.5  → standard (matches default Qwen-Image cfg)
+    concept_cfg=7.0  → strong concept guidance
+
+    Note: This overrides KSampler's cfg slider.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("MODEL",)
+    RETURN_NAMES = ("model",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "concept_cfg": ("FLOAT", {
+                    "default": 3.5, "min": 0.0, "max": 30.0,
+                    "step": 0.5, "round": 0.1,
+                }),
+            }
+        }
+
+    def execute(self, model, concept_cfg):
+        from .scaling import make_concept_cfg_function
+
+        print(f"[Kinamix Concept CFG] Setting concept guidance scale: {concept_cfg:.1f}")
+
+        patched = model.clone()
+        cfg_fn = make_concept_cfg_function(concept_cfg)
+        patched.set_model_sampler_cfg_function(cfg_fn)
+
+        return (patched,)

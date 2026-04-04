@@ -252,3 +252,21 @@ def apply_latent_blend(
     result = {k: v for k, v in base_latent.items() if k != "samples"}
     result["samples"] = (1.0 - strength) * base_latent["samples"] + strength * concept_latent["samples"]
     return result
+
+
+def make_concept_cfg_function(concept_cfg: float):
+    """Create a sampler CFG function that uses concept_cfg for guidance.
+
+    Overrides KSampler's cfg_scale with concept_cfg. When paired with
+    the DFG node (positive=text+concept, negative=text-only), the guidance
+    direction IS the concept contribution, and concept_cfg controls how
+    aggressively the sampler pursues it.
+
+    CFG formula: output = uncond + concept_cfg * (cond - uncond)
+    """
+    def cfg_function(args):
+        cond = args["cond_denoised"]
+        uncond = args["uncond_denoised"]
+        return uncond + concept_cfg * (cond - uncond)
+
+    return cfg_function
