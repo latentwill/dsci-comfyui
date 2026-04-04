@@ -170,11 +170,21 @@ def apply_noise_corrupt(
     embedding: dict,
     strength: float,
     seed: int,
+    curve: float = 2.0,
 ) -> list:
     """Corrupt concept tokens with norm-matched Gaussian noise.
 
     strength=1.0: original concept tokens (full concept).
-    strength=0.0: pure noise (concept direction destroyed).
+    strength=0.0: no concept tokens (identical to no-embedding gen).
+
+    The `curve` parameter applies a power curve to spread the useful
+    range across the full slider. Softmax locks onto directional signal
+    nonlinearly, so linear interpolation compresses the useful range
+    into the bottom ~50%. With curve=2.0:
+      slider 25% → 6.25% concept in mix (subtle)
+      slider 50% → 25% concept in mix (moderate)
+      slider 75% → 56% concept in mix (strong)
+      slider 100% → 100% concept (full)
 
     Unlike interpolation toward text-mean (which preserves cosine similarity),
     noise DESTROYS the directional signature that softmax locks onto.
@@ -184,6 +194,9 @@ def apply_noise_corrupt(
     # At zero strength, skip concept tokens entirely — identical to no embedding
     if strength < 1e-6:
         return copy.deepcopy(conditioning)
+
+    # Apply power curve to spread useful range across full slider
+    effective = strength ** curve
 
     result = copy.deepcopy(conditioning)
     num_concept = embedding["tokens"].shape[0]
@@ -199,7 +212,7 @@ def apply_noise_corrupt(
         noise_norms = noise.norm(dim=-1, keepdim=True).clamp(min=1e-8)
         noise = noise * (token_norms / noise_norms)
 
-        corrupted = strength * tokens + (1.0 - strength) * noise
+        corrupted = effective * tokens + (1.0 - effective) * noise
 
         combined = torch.cat([cond_tensor, corrupted], dim=1)
 

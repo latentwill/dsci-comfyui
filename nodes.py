@@ -384,9 +384,14 @@ class KinamixTimestepSchedule:
 class KinamixNoiseCorrupt:
     """Noise Corruption — destroy concept direction at low strength.
 
-    strength=0.0 → pure noise (concept invisible to attention)
-    strength=0.5 → partial concept, fragmented influence
+    strength=0.0 → no concept (identical to no-embedding gen)
+    strength=0.5 → moderate concept influence
     strength=1.0 → original concept tokens (full influence)
+
+    curve controls how the slider maps to actual concept mix.
+    Higher curve = more of the slider range in the subtle zone.
+    curve=2.0 (default): 50% slider → 25% concept in mix
+    curve=3.0 (aggressive): 50% slider → 12.5% concept in mix
     """
 
     CATEGORY = "Kinamix/Embeddings"
@@ -405,12 +410,16 @@ class KinamixNoiseCorrupt:
                     "step": 0.05, "round": 0.01,
                 }),
                 "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
+                "curve": ("FLOAT", {
+                    "default": 2.0, "min": 1.0, "max": 5.0,
+                    "step": 0.5, "round": 0.1,
+                }),
             }
         }
 
-    def execute(self, conditioning, embedding, strength, seed):
+    def execute(self, conditioning, embedding, strength, seed, curve):
         from .scaling import apply_noise_corrupt
-        result = apply_noise_corrupt(conditioning, embedding, strength, seed)
+        result = apply_noise_corrupt(conditioning, embedding, strength, seed, curve)
         return (result,)
 
 
