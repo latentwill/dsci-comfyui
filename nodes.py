@@ -341,17 +341,16 @@ class KinamixVOnlyPatch:
 
 
 class KinamixNoiseCorrupt:
-    """Text-Mean Interpolation — smooth concept strength via direction rotation.
+    """Hybrid Strength — text-mean interpolation + noise novelty bump.
 
-    Interpolates concept tokens toward the text conditioning mean.
-    At low strength, tokens look like "more text" (invisible to softmax).
-    At high strength, tokens rotate toward concept direction.
+    Base direction interpolates text-mean → concept.
+    Noise bump (peaks at 50%) gives softmax novelty to attend to.
 
-    strength=0.0  → no concept (text-only baseline)
-    strength=0.25 → subtle concept influence
-    strength=0.50 → moderate concept
-    strength=0.75 → strong concept
-    strength=1.0  → full concept tokens
+    strength=0.0  → no concept (baseline)
+    strength=0.25 → subtle (text-like base + light noise)
+    strength=0.50 → moderate (max novelty, half concept direction)
+    strength=0.75 → strong (concept direction + fading noise)
+    strength=1.0  → full concept (clean, no noise)
 
     Model-agnostic: works on any MMDiT architecture.
     """
@@ -371,6 +370,7 @@ class KinamixNoiseCorrupt:
                     "default": 0.5, "min": 0.0, "max": 1.0,
                     "step": 0.05, "round": 0.01,
                 }),
+                "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
             },
             "optional": {
                 "curve": ("FLOAT", {
@@ -380,9 +380,9 @@ class KinamixNoiseCorrupt:
             }
         }
 
-    def execute(self, conditioning, embedding, strength, curve=1.0):
+    def execute(self, conditioning, embedding, strength, seed, curve=1.0):
         from .scaling import apply_noise_corrupt
-        result = apply_noise_corrupt(conditioning, embedding, strength, curve=curve)
+        result = apply_noise_corrupt(conditioning, embedding, strength, seed, curve)
         return (result,)
 
 

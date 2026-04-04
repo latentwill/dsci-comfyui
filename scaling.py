@@ -117,30 +117,29 @@ def apply_noise_corrupt(
     conditioning: list,
     embedding: dict,
     strength: float,
+    seed: int = 42,
     curve: float = 1.0,
 ) -> list:
-    """Interpolate concept tokens toward text-mean for smooth strength control.
+    """Hybrid text-mean + noise interpolation for smooth concept strength.
 
     strength=1.0: original concept tokens (full concept).
     strength=0.0: no concept tokens (identical to no-embedding gen).
 
-    Corruption target is the MEAN of existing text conditioning tokens,
-    not random Gaussian noise. At low strength, concept tokens point in the
-    text-mean direction — softmax sees them as "more text" and gives them
-    no special attention. At high strength, tokens rotate toward the concept
-    direction and softmax locks on.
+    Combines two mechanisms:
+    - Base direction: linear interpolation from text-mean to concept.
+      Controls how much concept direction is in the token.
+    - Noise bump: norm-matched Gaussian noise scaled by s*(1-s).
+      Peaks at s=0.5, vanishes at both endpoints.
+      Gives softmax something novel to attend to at mid-range.
 
-    This works because text-mean and concept are ~60-90 degrees apart in
-    embedding space. Linear interpolation gradually rotates direction:
-      strength 0.1 → ~6° from text-mean (invisible to softmax)
-      strength 0.5 → ~30° (moderate concept influence)
-      strength 1.0 → full concept direction
+    At s=0: text-mean, no noise → invisible to softmax (baseline)
+    At s=0.5: 50/50 text/concept + max noise → novel, attracts attention
+    At s=1.0: pure concept, no noise → clean full embedding
 
-    Unlike zero-padding interpolation (DFG Experiment 1), this changes
-    DIRECTION, not just magnitude. cos(interpolated, concept) is NOT 1.0
-    at all strengths — it genuinely decreases as strength approaches 0.
-
-    Model-agnostic: works on any MMDiT architecture.
+    The noise bump solves the core tension:
+    - Text-mean alone = binary (softmax ignores text-like tokens)
+    - Noise alone = colorful interference at low strengths
+    - Hybrid = clean baseline + genuine mid-range gradient + clean full
     """
     _validate_dims(conditioning, embedding)
 
@@ -158,12 +157,22 @@ def apply_noise_corrupt(
         tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
         tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
 
-        # Compute text-mean: average direction of existing text tokens
+        # Base direction: text-mean → concept
         text_mean = cond_tensor.mean(dim=1, keepdim=True)  # [B, 1, D]
         text_mean = text_mean.expand(-1, tokens.shape[1], -1)  # [B, num_concept, D]
+        base = (1.0 - effective) * text_mean + effective * tokens
 
-        # Interpolate: text-mean → concept direction
-        interpolated = (1.0 - effective) * text_mean + effective * tokens
+        # Noise bump: peaks at s=0.5, vanishes at endpoints
+        # Gives softmax novelty to attend to at mid-range
+        gen = torch.Generator(device=tokens.device)
+        gen.manual_seed(seed)
+        noise = torch.randn(tokens.shape, generator=gen, dtype=tokens.dtype, device=tokens.device)
+        token_norms = tokens.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+        noise_norms = noise.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+        noise = noise * (token_norms / noise_norms)  # norm-match to concept
+
+        noise_weight = 4.0 * effective * (1.0 - effective)  # parabola: 0→1→0
+        interpolated = base + noise_weight * noise
 
         combined = torch.cat([cond_tensor, interpolated], dim=1)
 
