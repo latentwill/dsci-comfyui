@@ -3,7 +3,7 @@
 **Project:** kinamix-embeddings-comfyui
 **Started:** 2026-04-03
 **Last Updated:** 2026-04-04
-**Status:** Active — V2 strategies in development
+**Status:** Active — V2 first results in, Noise Corruption most promising
 
 ---
 
@@ -115,17 +115,78 @@ This is a competition — tokens compete for attention mass based on angular sim
 
 ---
 
-## V2 Strategy Candidates (2026-04-04)
+## V2 Experiment Results (2026-04-04)
 
-Strategies that operate post-softmax or avoid the softmax problem entirely:
+### Experiment 7: Timestep Scheduling
 
-| Strategy | Where | Mechanism | Extra Cost | Priority |
-|---|---|---|---|---|
-| **Timestep Scheduling** | Conditioning | Concept at full strength for N% of steps, absent for rest. Binary per-step, smooth accumulation. Early=composition, late=detail. | 0 | High |
-| **Noise Corruption** | Conditioning space | Corrupt concept tokens with norm-matched Gaussian noise to destroy directional coherence. Seeded for reproducibility. | 0 | Medium |
-| **Gated attn1** | attn1_patch (K-scaling) | Scale concept K vectors by strength in joint attention. Safer than attention replacement — preserves image self-attention. | ~0 | High |
-| **Latent Blend** | Post-generation | Generate with and without concept, blend latents. Guaranteed linear. | 2x | Low |
-| **CFG Decomposition** | Sampler CFG function | Override KSampler cfg with concept_cfg. When paired with DFG node (positive=text+concept, negative=text-only), guidance direction IS concept contribution. | ~0 | High |
+| | |
+|---|---|
+| **Date** | 2026-04-04 |
+| **Method** | Concept tokens active for a scheduled portion of denoising steps (start_percent/end_percent). Text-only conditioning active outside the window. |
+| **Where** | Conditioning metadata (ComfyUI start_percent/end_percent) |
+| **Result** | FAILED (initial) — green squares at all strengths except 100% |
+| **Why (initial)** | Original implementation set start/end_percent on the single conditioning entry containing both text+concept. Outside the window, the sampler had *zero* conditioning — no text, no concept. Green squares = no guidance. |
+| **Fix** | Now outputs multiple conditioning entries: text+concept (active during window) + text-only (active outside window). Text guidance always present. |
+| **Status** | FIXED — awaiting re-test |
+
+### Experiment 8: Noise Corruption
+
+| | |
+|---|---|
+| **Date** | 2026-04-04 |
+| **Method** | Corrupt concept tokens with norm-matched Gaussian noise. `corrupted = strength * tokens + (1-strength) * noise`. Noise destroys directional coherence that softmax locks onto. |
+| **Where** | Conditioning space (pre-KSampler) |
+| **Result** | **MOST PROMISING** — first strategy to show genuine sub-full-strength differentiation |
+| **Evidence** | 25% strength ≈ 40% visual effect (closest to linear yet). Visible, meaningful gradient between strengths. |
+| **Issue** | strength=0.0 produced random noise tokens instead of no-embedding output. The noise was independent Gaussian, not related to the generation seed. |
+| **Fix** | strength < 1e-6 now skips concept tokens entirely → identical to no-embedding generation. |
+| **Why it works** | Noise corruption DESTROYS the angular signature that softmax competes on. At low strength, the noise-dominated direction is random — softmax can't consistently attend to it. At high strength, the concept direction dominates. Unlike magnitude scaling (where direction is always preserved), this genuinely degrades the directional signal. |
+| **Status** | FIXED — **best candidate for primary strength control** |
+
+### Experiment 9: Concept CFG
+
+| | |
+|---|---|
+| **Date** | 2026-04-04 |
+| **Method** | Override KSampler cfg_function with concept_cfg scaling: `uncond + concept_cfg * (cond - uncond)`. |
+| **Where** | Sampler CFG function (denoiser output space) |
+| **Result** | FAILED — same green squares as Timestep |
+| **Why** | Docs instructed wiring DFG negative as KSampler negative. With that wiring, `uncond_denoised = model(text-only)`, so `(cond - uncond)` = pure concept direction with zero text guidance. At concept_cfg=0, output = text-only denoiser output with no CFG amplification = no guidance = green. |
+| **Fix** | Updated docs: wire standard empty/negative prompt as KSampler negative (not DFG negative). Set KSampler cfg=1.0, use concept_cfg as sole control. |
+| **Status** | FIXED — awaiting re-test |
+
+### Experiment 10: Latent Blend
+
+| | |
+|---|---|
+| **Date** | 2026-04-04 |
+| **Method** | Two KSampler passes (with/without concept), blend latents: `output = (1-s) * base + s * concept`. |
+| **Where** | Post-generation latent space |
+| **Result** | FAILED — pixel-space crossfade of two binary outputs |
+| **Why** | This is just alpha blending two completed images in latent space. It doesn't produce "partial concept influence" — it produces a ghostly overlay of two fully-committed images. Not useful for strength control. |
+| **Decision** | REMOVED from codebase. |
+
+### Experiment 11: Gated attn1 (K-scaling)
+
+| | |
+|---|---|
+| **Date** | 2026-04-04 |
+| **Method** | Scale concept K vectors in joint attention: `k[:, -num_concept:, :] *= strength`. Reduces concept's competitive advantage in softmax by shrinking dot products. |
+| **Where** | Model patch — attn1_patch |
+| **Result** | Awaiting test results |
+| **Status** | PENDING |
+
+---
+
+## V2 Strategy Summary (2026-04-04)
+
+| Strategy | Status | Result | Notes |
+|---|---|---|---|
+| **Noise Corruption** | **BEST** | Sub-linear but genuine gradient | 25% ≈ 40% visual. Best candidate. |
+| Timestep Schedule | Fixed | Awaiting re-test | Multi-entry conditioning fix applied |
+| Concept CFG | Fixed | Awaiting re-test | Wiring docs corrected |
+| Gated attn1 | Pending | Awaiting test | K-scaling in joint attention |
+| ~~Latent Blend~~ | Removed | Pixel crossfade, not useful | Deleted from codebase |
 
 ---
 
