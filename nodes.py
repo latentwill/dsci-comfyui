@@ -10,7 +10,7 @@ V-Only (model patch):
   - KinamixVOnlyApply + KinamixVOnlyPatch: K-zero + V-scale on attn2
 
 V2 Strength Strategies:
-  - KinamixNoiseCorrupt: Destroy concept direction with noise
+  - KinamixNoiseCorrupt: Text-mean interpolation for smooth concept strength
   - KinamixGatedAttn1Apply + KinamixGatedAttn1Patch: K-scaling on attn1 (MMDiT)
 """
 
@@ -341,16 +341,19 @@ class KinamixVOnlyPatch:
 
 
 class KinamixNoiseCorrupt:
-    """Noise Corruption — destroy concept direction at low strength.
+    """Text-Mean Interpolation — smooth concept strength via direction rotation.
 
-    strength=0.0 → no concept (identical to no-embedding gen)
-    strength=0.5 → moderate concept influence
-    strength=1.0 → original concept tokens (full influence)
+    Interpolates concept tokens toward the text conditioning mean.
+    At low strength, tokens look like "more text" (invisible to softmax).
+    At high strength, tokens rotate toward concept direction.
 
-    curve controls how the slider maps to effective concept mix.
-    curve=1.0: linear (no remapping)
-    curve=1.25 (default): 50% slider → 42% effective (sweet spot)
-    curve=2.0: 50% slider → 25% effective (more compressed)
+    strength=0.0  → no concept (text-only baseline)
+    strength=0.25 → subtle concept influence
+    strength=0.50 → moderate concept
+    strength=0.75 → strong concept
+    strength=1.0  → full concept tokens
+
+    Model-agnostic: works on any MMDiT architecture.
     """
 
     CATEGORY = "Kinamix/Embeddings"
@@ -368,17 +371,18 @@ class KinamixNoiseCorrupt:
                     "default": 0.5, "min": 0.0, "max": 1.0,
                     "step": 0.05, "round": 0.01,
                 }),
-                "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
+            },
+            "optional": {
                 "curve": ("FLOAT", {
-                    "default": 1.25, "min": 1.0, "max": 5.0,
+                    "default": 1.0, "min": 1.0, "max": 5.0,
                     "step": 0.25, "round": 0.01,
                 }),
             }
         }
 
-    def execute(self, conditioning, embedding, strength, seed, curve):
+    def execute(self, conditioning, embedding, strength, curve=1.0):
         from .scaling import apply_noise_corrupt
-        result = apply_noise_corrupt(conditioning, embedding, strength, seed, curve)
+        result = apply_noise_corrupt(conditioning, embedding, strength, curve=curve)
         return (result,)
 
 

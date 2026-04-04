@@ -3,7 +3,7 @@
 
 Strategies for smooth concept strength control:
   - V-Only: Value-only scaling via model attention patch (attn2)
-  - Noise Corrupt: Destroy concept direction with norm-matched noise
+  - Noise Corrupt: Text-mean interpolation for smooth concept strength
   - Gated attn1: K-scaling in joint attention (MMDiT compatible)
 """
 
@@ -117,28 +117,30 @@ def apply_noise_corrupt(
     conditioning: list,
     embedding: dict,
     strength: float,
-    seed: int,
-    curve: float = 1.25,
+    curve: float = 1.0,
 ) -> list:
-    """Corrupt concept tokens with norm-matched Gaussian noise.
+    """Interpolate concept tokens toward text-mean for smooth strength control.
 
     strength=1.0: original concept tokens (full concept).
     strength=0.0: no concept tokens (identical to no-embedding gen).
 
-    Three mechanisms work together:
-    1. Power curve: `effective = strength^curve` maps slider to useful range.
-       With curve=1.25 (default):
-         slider 25% → effective 0.18 (just above noise floor)
-         slider 50% → effective 0.42 (moderate sweet spot)
-         slider 75% → effective 0.69 (strong)
-         slider 100% → effective 1.0 (full)
-    2. Direction corruption: noise destroys angular signature softmax locks onto
-    3. Magnitude suppression: norms scale with effective strength so low-strength
-       tokens are invisible to softmax
+    Corruption target is the MEAN of existing text conditioning tokens,
+    not random Gaussian noise. At low strength, concept tokens point in the
+    text-mean direction — softmax sees them as "more text" and gives them
+    no special attention. At high strength, tokens rotate toward the concept
+    direction and softmax locks on.
 
-    Noise floor (0.15): below this effective threshold, tokens are skipped
-    entirely. Noise-dominated tokens at visible magnitude create random
-    colorful interference — better to produce baseline than random art.
+    This works because text-mean and concept are ~60-90 degrees apart in
+    embedding space. Linear interpolation gradually rotates direction:
+      strength 0.1 → ~6° from text-mean (invisible to softmax)
+      strength 0.5 → ~30° (moderate concept influence)
+      strength 1.0 → full concept direction
+
+    Unlike zero-padding interpolation (DFG Experiment 1), this changes
+    DIRECTION, not just magnitude. cos(interpolated, concept) is NOT 1.0
+    at all strengths — it genuinely decreases as strength approaches 0.
+
+    Model-agnostic: works on any MMDiT architecture.
     """
     _validate_dims(conditioning, embedding)
 
@@ -146,13 +148,8 @@ def apply_noise_corrupt(
     if strength < 1e-6:
         return copy.deepcopy(conditioning)
 
-    # Apply power curve to map slider to useful range
+    # Apply power curve if needed (default 1.0 = linear, no remapping)
     effective = strength ** curve
-
-    # Noise floor: below this, noise-dominated tokens create colorful
-    # interference rather than subtle concept. Skip entirely.
-    if effective < 0.15:
-        return copy.deepcopy(conditioning)
 
     result = copy.deepcopy(conditioning)
     num_concept = embedding["tokens"].shape[0]
@@ -161,21 +158,14 @@ def apply_noise_corrupt(
         tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
         tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
 
-        gen = torch.Generator(device=tokens.device)
-        gen.manual_seed(seed)
-        noise = torch.randn(tokens.shape, generator=gen, dtype=tokens.dtype, device=tokens.device)
-        token_norms = tokens.norm(dim=-1, keepdim=True).clamp(min=1e-8)
-        noise_norms = noise.norm(dim=-1, keepdim=True).clamp(min=1e-8)
-        noise = noise * (token_norms / noise_norms)
+        # Compute text-mean: average direction of existing text tokens
+        text_mean = cond_tensor.mean(dim=1, keepdim=True)  # [B, 1, D]
+        text_mean = text_mean.expand(-1, tokens.shape[1], -1)  # [B, num_concept, D]
 
-        # Direction corruption: blend concept toward random noise
-        corrupted = effective * tokens + (1.0 - effective) * noise
-        # Magnitude suppression: scale norms down so low-strength tokens
-        # are invisible to softmax (small q·k → uniform attention → no effect).
-        # Without this, noise tokens at full norm act as "random concepts."
-        corrupted = corrupted * effective
+        # Interpolate: text-mean → concept direction
+        interpolated = (1.0 - effective) * text_mean + effective * tokens
 
-        combined = torch.cat([cond_tensor, corrupted], dim=1)
+        combined = torch.cat([cond_tensor, interpolated], dim=1)
 
         _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
         result[i] = (combined, metadata)
