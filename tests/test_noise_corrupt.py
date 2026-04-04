@@ -18,16 +18,15 @@ class TestNoiseCorrupt:
         concept_positions = cond_tensor[:, 32:, :]
         assert torch.allclose(concept_positions, original.unsqueeze(0))
 
-    def test_strength_zero_returns_pure_noise(self, make_conditioning, make_embedding_dict):
+    def test_strength_zero_skips_concept_tokens(self, make_conditioning, make_embedding_dict):
         original = torch.randn(4, 3584)
         conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
         embedding = make_embedding_dict(token_values=original)
         from scaling import apply_noise_corrupt
         result = apply_noise_corrupt(conditioning, embedding, strength=0.0, seed=42)
         cond_tensor, _ = result[0]
-        concept_positions = cond_tensor[:, 32:, :]
-        assert not torch.allclose(concept_positions, original.unsqueeze(0))
-        assert concept_positions.norm() > 0
+        # Zero strength = no concept tokens appended, identical to no-embedding gen
+        assert cond_tensor.shape[1] == 32, "Expected no concept tokens at strength=0"
 
     def test_deterministic_with_same_seed(self, make_conditioning, make_embedding_dict):
         conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
@@ -55,7 +54,7 @@ class TestNoiseCorrupt:
         embedding = make_embedding_dict(token_values=original)
         from scaling import apply_noise_corrupt
         sims = []
-        for s in [0.0, 0.25, 0.5, 0.75, 1.0]:
+        for s in [0.05, 0.25, 0.5, 0.75, 1.0]:
             result = apply_noise_corrupt(conditioning, embedding, strength=s, seed=42)
             cond_tensor, _ = result[0]
             concept = cond_tensor[:, 32:, :].squeeze(0)
@@ -65,12 +64,12 @@ class TestNoiseCorrupt:
             assert sims[i] <= sims[i + 1] + 0.05, f"Non-monotonic: {sims}"
 
     def test_noise_norm_matches_concept_norm(self, make_conditioning, make_embedding_dict):
-        """At strength=0, noise norms should be in same ballpark as concept token norms."""
+        """At low strength, noise norms should be in same ballpark as concept token norms."""
         original = torch.randn(4, 3584) * 3.0
         conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
         embedding = make_embedding_dict(token_values=original)
         from scaling import apply_noise_corrupt
-        result = apply_noise_corrupt(conditioning, embedding, strength=0.0, seed=42)
+        result = apply_noise_corrupt(conditioning, embedding, strength=0.05, seed=42)
         cond_tensor, _ = result[0]
         concept_positions = cond_tensor[:, 32:, :].squeeze(0)
         original_norms = original.norm(dim=-1)

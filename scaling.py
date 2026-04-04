@@ -165,6 +165,10 @@ def apply_noise_corrupt(
     """
     _validate_dims(conditioning, embedding)
 
+    # At zero strength, skip concept tokens entirely — identical to no embedding
+    if strength < 1e-6:
+        return copy.deepcopy(conditioning)
+
     result = copy.deepcopy(conditioning)
     num_concept = embedding["tokens"].shape[0]
 
