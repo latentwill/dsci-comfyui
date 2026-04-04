@@ -340,7 +340,7 @@ def apply_output_dfg(
         # Entry B: text only, complementary strength
         meta_b = copy.deepcopy(metadata)
         meta_b["strength"] = 1.0 - strength
-        result.append((cond_tensor, meta_b))
+        result.append((cond_tensor.clone(), meta_b))
 
     return result
 
