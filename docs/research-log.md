@@ -193,7 +193,12 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Iteration 3 test** | 25-50% = simplistic brightly colored drawings (not subtle concept — random noise interference at reduced-but-visible magnitude). **75% = gorgeous, halfway between embedding and baseline** (the sweet spot). 100% = full embedding. |
 | **Analysis** | Sweet spot at effective ~0.42. Below effective ~0.15, noise-dominated tokens at any visible magnitude create colorful interference. The "useful range" is effective 0.15-1.0. |
 | **Iteration 4** | curve=1.25 (puts sweet spot at slider 50%). Added noise floor=0.15 — below this effective, skip tokens entirely (baseline, no colorful interference). Slider 0-~20% = baseline, 25% = just above floor (subtle), 50% = sweet spot, 75% = strong, 100% = full. |
-| **Status** | Awaiting re-test with curve=1.25 + noise floor |
+| **Iteration 4 test** | 25-50% still produced brightly colored simplistic drawings despite magnitude suppression + noise floor. 75% = gorgeous half-strength (same sweet spot). Magnitude suppression insufficient to eliminate noise interference at low-mid range. |
+| **Iteration 5: Text-mean interpolation** | Replaced Gaussian noise with text conditioning mean as interpolation target. Theory: at low strength tokens point in text-mean direction → softmax ignores them (invisible). At high strength, direction rotates toward concept. Unlike DFG (which interpolated from ZERO, preserving cosine sim = 1.0), text-mean interpolation changes DIRECTION. |
+| **Iteration 5 test** | **FAILED — binary**, same as DFG Experiment 1. Barely any change from 0 to ~90%, then sudden full embedding lock-on. Softmax treats text-like tokens as text regardless of angular deviation. The ~6-30° rotation is not enough — softmax has very sharp angular discrimination for concept vs text. |
+| **Key insight** | Two approaches, opposite failure modes. Noise = genuine gradient but low-end interference. Text-mean = clean baseline but no gradient. Need BOTH: text-mean for clean endpoints, noise for mid-range novelty. |
+| **Iteration 6: Hybrid text-mean + noise bump** | `base = (1-s)*text_mean + s*concept` (direction), `noise_bump = 4*s*(1-s)*noise` (peaks at s=0.5, vanishes at endpoints). `token = base + noise_bump`. At s=0: text-mean, no noise → baseline. At s=0.5: half concept + max noise → novel, attracts softmax. At s=1.0: pure concept, no noise → clean. |
+| **Status** | Awaiting test of hybrid approach |
 
 ---
 
@@ -201,10 +206,12 @@ This is a competition — tokens compete for attention mass based on angular sim
 
 | Strategy | Status | Result | Notes |
 |---|---|---|---|
-| **Noise Corruption** | **BEST** | Sweet spot found at effective ~0.42 | curve=1.25 + noise floor + magnitude suppression |
-| ~~Timestep Schedule~~ | Removed | Mid-denoise discontinuity | Binary on/off per step creates incoherence at 50-90% |
+| **Noise Corruption (Hybrid v6)** | **Testing** | Text-mean + noise bump | Clean endpoints + mid-range novelty |
+| ~~Noise (Gaussian only)~~ | Superseded | Sweet spot at ~0.42 but low-end colorful interference | Noise tokens act as "random concepts" |
+| ~~Text-mean only~~ | Failed | Binary (softmax ignores text-like tokens) | Same problem as DFG linear interpolation |
+| ~~Timestep Schedule~~ | Removed | Mid-denoise discontinuity | Binary on/off per step creates incoherence |
 | ~~Concept CFG~~ | Removed | Fundamentally broken | Can't separate text/concept guidance in CFG callback |
-| Gated attn1 | **Failed** | Binary (exp(0)/Z baseline) | K-scaling alone can't eliminate attention |
+| ~~Gated attn1~~ | Failed | Binary (exp(0)/Z baseline) | K-scaling alone can't eliminate attention |
 | ~~Latent Blend~~ | Removed | Pixel crossfade, not useful | Deleted from codebase |
 
 ---
