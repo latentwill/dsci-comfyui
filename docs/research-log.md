@@ -401,6 +401,16 @@ For each token in attention output:
 
 **Risk:** Concept tokens are trained in 3584-dim conditioning space. The model's inner dim may differ (e.g., 3072). Dim mismatch handled by truncation/padding but the concept direction may not transfer cleanly to the model's representation space.
 
+**Result:** **FAILED — patch never fires on MMDiT.** `set_model_attn1_output_patch` registers but the callback is never executed. Same architectural dead end as attn2 patches (Exp 5). Node execute fires ("Patching attn1 output" logged), 0 patches attached to model, zero "PATCH FIRED" logs. All concept effect in test images came from Apply Embedding Qwen noise corruption, not from steering.
+
+**Key insight:** ALL model patching methods are unreliable on Qwen-Image MMDiT:
+- `set_model_attn2_patch` — no-op (Exp 4, 5)
+- `set_model_attn2_replace` — no-op (Exp 5)
+- `set_model_attn1_patch` — fires but K/V manipulation is binary (Exp 11, 12, 14)
+- `set_model_attn1_output_patch` — no-op (Exp 22)
+
+**Conclusion:** Conditioning-space methods are the ONLY reliable intervention point for Qwen-Image. Proximity tinting in conditioning space (Strategy A-2) remains the most promising approach for long-prompt compensation.
+
 ---
 
 ## Basin Phase Transition Discovery (2026-04-05)
