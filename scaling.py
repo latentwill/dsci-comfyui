@@ -541,7 +541,7 @@ def make_post_input_patch(concept_tokens, strength: float):
 
     fired = [False]
 
-    def patch(h, extra_args):
+    def patch(h):
         if strength < 1e-6:
             return h
 
