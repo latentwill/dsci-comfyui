@@ -244,15 +244,10 @@ def apply_noise_corrupt(
                 tint = min(1.0, (ratio - 1.0) * 0.5)
 
         if tint > 0:
-            # Couple tint to strength: tint scales with effective so that
-            # strength=0 → no tint, strength=1 → full tint. Without this,
-            # tinted text tokens carry concept independently of noise corruption
-            # and the strength slider stops working.
-            effective_tint = tint * effective
             concept_tokens_raw = embedding["tokens"].to(
                 dtype=cond_tensor.dtype, device=cond_tensor.device
             )
-            cond_tensor = _apply_concept_tint(cond_tensor, concept_tokens_raw, effective_tint)
+            cond_tensor = _apply_concept_tint(cond_tensor, concept_tokens_raw, tint)
 
         tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
         tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
