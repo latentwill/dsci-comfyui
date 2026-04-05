@@ -125,6 +125,7 @@ def apply_noise_corrupt(
     seed: int = 42,
     curve: float = 1.25,
     token_repeat: bool = False,
+    scale: float = 1.0,
 ) -> list:
     """Apply concept embedding with noise corruption for smooth strength control.
 
@@ -138,6 +139,11 @@ def apply_noise_corrupt(
       At reference length (~15 text tokens, ~5 concept) no repetition occurs.
       At 100 text tokens, concept tokens are repeated ~7x (5→35 tokens, ~26% share).
       Each repeated token gets independent noise corruption.
+
+    scale (0-10): Magnitude multiplier on concept tokens after corruption.
+      At 1.0, no effect on short prompts (softmax saturated). On long prompts
+      where concept is drowning, scale>1 may boost concept through exponential
+      amplification inside softmax: exp(scale * q·k / √d).
 
     Three mechanisms work together:
     1. Power curve: `effective = strength^curve` maps slider to useful range.
@@ -198,6 +204,10 @@ def apply_noise_corrupt(
         # are invisible to softmax (small q·k → uniform attention → no effect).
         # Without this, noise tokens at full norm act as "random concepts."
         corrupted = corrupted * effective
+        # Scale: magnitude multiplier. No-op on short prompts (softmax saturated).
+        # On long prompts, may help concept compete via exp() amplification.
+        if scale != 1.0:
+            corrupted = corrupted * scale
 
         combined = torch.cat([cond_tensor, corrupted], dim=1)
 
