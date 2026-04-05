@@ -389,14 +389,16 @@ The phase transition is the text tokens crossing a **basin boundary** in the mod
 4. Neural networks learn low-freq first (~10k steps) → high-freq later (convergence)
 5. Therefore: concept mean ≈ ~10k step checkpoint in representation space
 
-### Ablation Required (pending)
+### Ablation Results (2026-04-05)
 
-| Test | Variable | Purpose |
+| Test | Variable | Result |
 |---|---|---|
-| Fine-grained sweep (0.50, 0.55, 0.60, 0.65, 0.70) | Tint value | Map exact threshold — sharp or gradual? |
-| Same sweep, different concept embeddings | Concept identity | Universal threshold (model geometry) or per-concept? |
-| Same sweep, short vs long prompts | Prompt length | Does count affect basin boundary position? |
-| Same sweep, different seeds | Seed stability | True basin (stable) or compositional artifact (noisy)? |
+| Fine-grained sweep (0.50-0.70) | Tint value | Sharp transition confirmed — not gradual |
+| Same sweep, different seeds | Seed stability | **STABLE — same threshold across seeds.** Confirms true basin boundary, not compositional artifact. |
+| Same sweep, short vs long prompts | Prompt length | **DIFFERENT threshold.** Short prompts cross basin at lower tint (fewer tokens = less text mass resisting rotation). Long prompts need higher tint. Basin location is fixed; force needed to reach it scales with token count. |
+| Same sweep, different concept embeddings | Concept identity | NOT TESTED — only one embedding available. Training more concepts tonight. |
+
+**Above-basin behavior:** At tint>0.7, prompt content disappears (no sunflowers, no lady with hat). Model generates from concept direction alone without text anchors — produces scifi-adjacent aesthetic. This is the concept's "default scene" when freed from prompt constraints. The model decodes whatever the concept basin region maps to without text grounding.
 
 ### Research Directions
 
