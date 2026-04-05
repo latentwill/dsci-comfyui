@@ -10,9 +10,7 @@ V-Only (model patch):
   - KinamixVOnlyApply + KinamixVOnlyPatch: K-zero + V-scale on attn2
 
 V2 Strength Strategies:
-  - KinamixNoiseCorrupt: Noise corruption for smooth concept strength
-  - KinamixOutputDFG: Multi-conditioning output-level blend (perfectly linear)
-  - KinamixOutputDFGCorrupt: Output DFG + noise corruption (double suppression)
+  - KinamixApplyEmbeddingQwen: Primary node for Qwen embeddings (strength + scale)
   - KinamixGatedAttn1Apply + KinamixGatedAttn1Patch: K-scaling on attn1 (MMDiT)
 """
 
@@ -342,19 +340,21 @@ class KinamixVOnlyPatch:
         return (patched,)
 
 
-class KinamixNoiseCorrupt:
-    """Noise Corruption — destroy concept direction with norm-matched noise.
+class KinamixApplyEmbeddingQwen:
+    """Apply Kinamix embedding to Qwen conditioning with strength and scale.
 
-    Gaussian noise corrupts the angular signature softmax locks onto.
-    Magnitude suppression makes low-strength tokens invisible.
+    Primary node for Qwen-Image (Flux 2 Klein) embeddings. Uses noise
+    corruption for smooth concept strength control on MMDiT architectures.
 
-    strength=0.0  → no concept (baseline)
-    strength=0.25 → subtle (just above noise floor)
-    strength=0.50 → moderate (sweet spot)
-    strength=0.75 → strong
-    strength=1.0  → full concept
+    strength (0-1): How much concept direction is preserved.
+      Noise corruption degrades the angular signature softmax locks onto.
+      0.0 → no concept (baseline)
+      0.5 → moderate (sweet spot)
+      1.0 → full concept
+    scale (0-5): Magnitude multiplier on concept tokens after corruption.
+      1.0 → natural magnitude. Higher → louder tokens.
 
-    Model-agnostic: works on any MMDiT architecture.
+    Model-agnostic: works on any MMDiT/joint-attention architecture.
     """
 
     CATEGORY = "Kinamix/Embeddings"
@@ -369,7 +369,11 @@ class KinamixNoiseCorrupt:
                 "conditioning": ("CONDITIONING",),
                 "embedding": ("KINAMIX_EMBEDDING",),
                 "strength": ("FLOAT", {
-                    "default": 0.5, "min": 0.0, "max": 1.0,
+                    "default": 0.75, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
+                }),
+                "scale": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 5.0,
                     "step": 0.05, "round": 0.01,
                 }),
                 "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
@@ -382,9 +386,9 @@ class KinamixNoiseCorrupt:
             }
         }
 
-    def execute(self, conditioning, embedding, strength, seed, curve=1.0):
+    def execute(self, conditioning, embedding, strength, scale, seed, curve=1.25):
         from .scaling import apply_noise_corrupt
-        result = apply_noise_corrupt(conditioning, embedding, strength, seed, curve)
+        result = apply_noise_corrupt(conditioning, embedding, strength, seed, curve, scale)
         return (result,)
 
 
@@ -462,99 +466,6 @@ class KinamixGatedAttn1Patch:
         return (patched,)
 
 
-
-class KinamixOutputDFG:
-    """Output DFG — perfectly linear concept strength via multi-conditioning.
-
-    Creates two conditioning entries and lets ComfyUI's calc_cond_batch blend
-    the model outputs:
-
-        Entry A: text + concept tokens, weight = strength
-        Entry B: text only,             weight = 1 - strength
-
-    The concept contribution is cfg * s * (ε_concept - ε_text) — perfectly
-    linear in s. No model patch required; works with any KSampler.
-
-    Trade-off: ~50% more compute than single-conditioning strategies because
-    two model passes are required (one per conditioning entry).
-
-    strength=0.0 → pure text (Entry B only)
-    strength=0.5 → equal blend
-    strength=1.0 → full concept (Entry A only)
-    """
-
-    CATEGORY = "Kinamix/Embeddings"
-    FUNCTION = "execute"
-    RETURN_TYPES = ("CONDITIONING",)
-    RETURN_NAMES = ("conditioning",)
-
-    @classmethod
-    def INPUT_TYPES(s):
-        return {
-            "required": {
-                "conditioning": ("CONDITIONING",),
-                "embedding": ("KINAMIX_EMBEDDING",),
-                "strength": ("FLOAT", {
-                    "default": 0.5,
-                    "min": 0.0,
-                    "max": 1.0,
-                    "step": 0.05,
-                    "round": 0.01,
-                }),
-            }
-        }
-
-    def execute(self, conditioning, embedding, strength):
-        from .scaling import apply_output_dfg
-        return (apply_output_dfg(conditioning, embedding, strength),)
-
-
-class KinamixOutputDFGCorrupt:
-    """Output DFG + Noise Corruption — double suppression for clean low-end.
-
-    Combines Output DFG multi-conditioning with noise corruption of concept
-    tokens. A single strength slider drives both the corruption amount and
-    the output blend weight:
-
-        Entry A: text + noise_corrupt(concept, s), weight = s
-        Entry B: text only,                         weight = 1-s
-
-    At low strength, corrupted tokens produce weak signal AND have low blend
-    weight — eliminating the colorful noise bleed that standalone noise
-    corruption suffers from.
-
-    strength=0.0 → pure text (baseline)
-    strength=0.5 → moderate concept with double suppression
-    strength=1.0 → full concept (no corruption, full blend weight)
-
-    Cost: ~50% more compute (two model passes per denoising step).
-    """
-
-    CATEGORY = "Kinamix/Embeddings"
-    FUNCTION = "execute"
-    RETURN_TYPES = ("CONDITIONING",)
-    RETURN_NAMES = ("conditioning",)
-
-    @classmethod
-    def INPUT_TYPES(s):
-        return {
-            "required": {
-                "conditioning": ("CONDITIONING",),
-                "embedding": ("KINAMIX_EMBEDDING",),
-                "strength": ("FLOAT", {
-                    "default": 0.5,
-                    "min": 0.0,
-                    "max": 1.0,
-                    "step": 0.05,
-                    "round": 0.01,
-                }),
-                "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
-            }
-        }
-
-    def execute(self, conditioning, embedding, strength, seed):
-        from .scaling import apply_output_dfg_corrupt
-        return (apply_output_dfg_corrupt(conditioning, embedding, strength, seed),)
 
 
 class KinamixCorridorKVApply:

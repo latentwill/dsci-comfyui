@@ -2,11 +2,9 @@
 """Strength scaling strategies for Kinamix DSCI concept embeddings.
 
 Strategies for smooth concept strength control:
+  - apply_noise_corrupt: Primary strategy — noise corruption + scale for Qwen embeddings
   - V-Only: Value-only scaling via model attention patch (attn2)
-  - Noise Corrupt: Destroy concept direction with norm-matched noise
   - Gated attn1: K-scaling in joint attention (MMDiT compatible)
-  - Output DFG: Multi-conditioning output-level blend (perfectly linear)
-  - Output DFG Corrupt: Output DFG + noise corruption (double suppression)
 """
 
 import copy
@@ -121,11 +119,18 @@ def apply_noise_corrupt(
     strength: float,
     seed: int = 42,
     curve: float = 1.25,
+    scale: float = 1.0,
 ) -> list:
-    """Corrupt concept tokens with norm-matched Gaussian noise.
+    """Apply concept embedding with noise corruption for smooth strength control.
 
-    strength=1.0: original concept tokens (full concept).
-    strength=0.0: no concept tokens (identical to no-embedding gen).
+    Two independent controls:
+      strength (0-1): How much of the concept's angular direction is preserved.
+        Controls directional corruption via norm-matched Gaussian noise.
+        strength=1.0 → original concept direction (full concept).
+        strength=0.0 → no concept tokens (baseline).
+      scale (0-5): Magnitude multiplier on the final corrupted tokens.
+        Amplifies or attenuates concept token norms after corruption.
+        scale=1.0 → natural magnitude. scale>1.0 → louder tokens.
 
     Three mechanisms work together:
     1. Power curve: `effective = strength^curve` maps slider to useful range.
@@ -176,6 +181,8 @@ def apply_noise_corrupt(
         # are invisible to softmax (small q·k → uniform attention → no effect).
         # Without this, noise tokens at full norm act as "random concepts."
         corrupted = corrupted * effective
+        # Scale: additional magnitude control independent of direction corruption
+        corrupted = corrupted * scale
 
         combined = torch.cat([cond_tensor, corrupted], dim=1)
 
@@ -317,122 +324,4 @@ def make_corridor_kv_attn1_patch(num_concept: int, gates: torch.Tensor):
     return patch
 
 
-def apply_output_dfg(
-    conditioning: list,
-    embedding: dict,
-    strength: float,
-) -> list:
-    """Output DFG via multi-conditioning — perfectly linear concept strength.
-
-    Creates two conditioning entries per input entry and returns them as a
-    flat list. ComfyUI's calc_cond_batch processes each entry with a separate
-    model pass and blends outputs weighted by their `strength` metadata:
-
-        ε_blend = s * ε_concept + (1-s) * ε_text
-
-    The concept contribution is cfg * s * (ε_concept - ε_text) — perfectly
-    linear in s. No model patch required.
-
-    Entry A: text + concept tokens, meta["strength"] = strength
-    Entry B: text only,             meta["strength"] = 1.0 - strength
-
-    At strength=0: only Entry B contributes (pure text).
-    At strength=1: only Entry A contributes (full concept).
-
-    Cost: ~50% more compute than single-conditioning strategies because two
-    model passes are needed.
-    """
-    _validate_dims(conditioning, embedding)
-
-    result = []
-    num_concept = embedding["tokens"].shape[0]
-
-    for cond_tensor, metadata in conditioning:
-        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
-        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
-
-        # Entry A: text + concept tokens at full strength
-        meta_a = copy.deepcopy(metadata)
-        combined = torch.cat([cond_tensor, tokens], dim=1)
-        meta_a["strength"] = strength
-        _extend_masks(meta_a, num_concept, cond_tensor.device, cond_tensor.dtype)
-        result.append((combined, meta_a))
-
-        # Entry B: text only, complementary strength
-        meta_b = copy.deepcopy(metadata)
-        meta_b["strength"] = 1.0 - strength
-        result.append((cond_tensor.clone(), meta_b))
-
-    return result
-
-
-def apply_output_dfg_corrupt(
-    conditioning: list,
-    embedding: dict,
-    strength: float,
-    seed: int = 42,
-) -> list:
-    """Output DFG + Noise Corruption — double suppression for clean low-end.
-
-    Combines Output DFG multi-conditioning with noise corruption of concept
-    tokens in Entry A. A single strength slider drives both:
-
-        Entry A: text + noise_corrupt(concept, strength), weight = strength
-        Entry B: text only,                                weight = 1 - strength
-
-    At low strength, two independent mechanisms suppress the concept:
-    1. Noise corruption degrades the angular signature softmax locks onto
-    2. Output DFG blend weight reduces Entry A's contribution to final output
-
-    This eliminates the colorful noise bleed that standalone noise corruption
-    produces at low-mid strength: even if corrupted tokens create colorful
-    artifacts in Entry A's model pass, the low blend weight suppresses them.
-
-    No power curve or noise floor needed — the Output DFG blend weight
-    handles low-end suppression naturally.
-
-    At strength=0: returns conditioning unchanged (pure text baseline).
-    At strength=1: Entry A has uncorrupted concept tokens at full blend weight.
-    Cost: ~50% more compute (two model passes per denoising step).
-    """
-    _validate_dims(conditioning, embedding)
-
-    if strength < 1e-6:
-        return copy.deepcopy(conditioning)
-
-    result = []
-    num_concept = embedding["tokens"].shape[0]
-
-    for cond_tensor, metadata in conditioning:
-        tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
-        tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
-
-        # Noise corruption of concept tokens (same as apply_noise_corrupt
-        # but without power curve or noise floor)
-        gen = torch.Generator(device=tokens.device)
-        gen.manual_seed(seed)
-        noise = torch.randn(tokens.shape, generator=gen, dtype=tokens.dtype, device=tokens.device)
-        token_norms = tokens.norm(dim=-1, keepdim=True).clamp(min=1e-8)
-        noise_norms = noise.norm(dim=-1, keepdim=True).clamp(min=1e-8)
-        noise = noise * (token_norms / noise_norms)
-
-        # Direction corruption: blend concept toward random noise
-        corrupted = strength * tokens + (1.0 - strength) * noise
-        # Magnitude suppression: scale norms down so low-strength tokens
-        # are invisible to softmax
-        corrupted = corrupted * strength
-
-        # Entry A: text + corrupted concept tokens
-        meta_a = copy.deepcopy(metadata)
-        combined = torch.cat([cond_tensor, corrupted], dim=1)
-        meta_a["strength"] = strength
-        _extend_masks(meta_a, num_concept, cond_tensor.device, cond_tensor.dtype)
-        result.append((combined, meta_a))
-
-        # Entry B: text only, complementary strength
-        meta_b = copy.deepcopy(metadata)
-        meta_b["strength"] = 1.0 - strength
-        result.append((cond_tensor.clone(), meta_b))
-
-    return result
 

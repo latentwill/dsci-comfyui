@@ -3,7 +3,7 @@
 **Project:** kinamix-embeddings-comfyui
 **Started:** 2026-04-03
 **Last Updated:** 2026-04-05
-**Status:** Active — Output DFG (Exp 13) shows promise, Output DFG + Noise Corruption (Exp 15) awaiting test. Dual KV (Exp 12) and Corridor KV (Exp 14) failed and removed/deprecated.
+**Status:** Noise Corruption is the primary strategy (renamed to Apply Embedding Qwen with strength + scale). Output DFG (Exp 13, 15) produced incoherent images — multi-conditioning blending is fundamentally a noise-space crossfade, not smooth modulation.
 
 ---
 
@@ -223,8 +223,9 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Mechanism** | `ε_blended = s * ε_concept + (1-s) * ε_text`, then standard CFG. Concept contribution = `cfg * s * (ε_concept - ε_text)` — perfectly linear in s. No softmax anywhere in the scaling path. |
 | **Cost** | 50% compute increase (3 model passes per step vs 2) |
 | **Risk** | Depends on ComfyUI's `calc_cond_batch` behavior with different-length conditioning entries. Metadata `"strength"` key may not behave as expected in all sampler implementations. |
-| **Status** | **AWAITING TEST** |
-| **Node** | Kinamix Output DFG |
+| **Status** | **FAILED — removed from codebase** |
+| **Result** | Incoherent images — loses image structure at intermediate strengths |
+| **Why it fails** | Multi-conditioning produces two separate model passes with different compositions (concept vs text-only). Linearly blending noise predictions from two competing compositions creates incoherent results — same failure mode as Latent Blend (Exp 10) but in noise space. Mathematically linear ≠ perceptually smooth. The model commits to different structures in each pass, and averaging those predictions produces muddy, incoherent images. |
 
 ### Experiment 14: Corridor-Gated KV (2026-04-04)
 
@@ -250,8 +251,9 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Why** | Standalone noise corruption (Exp 8) has colorful bleed at low-mid strength — noise tokens at visible magnitude create random color artifacts. Pure Output DFG (Exp 13) linearly crossfades two binary outputs. Combining them: noise corruption degrades the angular signature within Entry A, while Output DFG blend weight suppresses Entry A's contribution at low strength. Even if corrupted tokens produce colorful artifacts in Entry A's model pass, the low blend weight (e.g., 10% at s=0.1) suppresses them against 90% pure text. |
 | **No power curve or noise floor** | Unlike standalone noise corruption, no band-aids needed — the Output DFG blend weight handles low-end suppression naturally. |
 | **Cost** | ~50% compute increase (3 model passes per step vs 2) |
-| **Status** | **AWAITING TEST** |
-| **Node** | Kinamix Output DFG Corrupt |
+| **Status** | **FAILED — removed from codebase** |
+| **Result** | Same incoherence as Output DFG (Exp 13) — multi-conditioning blending is the root cause |
+| **Why** | Adding noise corruption to Entry A doesn't fix the fundamental problem: two model passes produce competing compositions that blend incoherently. The double suppression worked in theory but the multi-conditioning mechanism itself is broken for this use case. |
 
 ---
 
@@ -259,9 +261,9 @@ This is a competition — tokens compete for attention mass based on angular sim
 
 | Strategy | Status | Result | Notes |
 |---|---|---|---|
-| **Output DFG + Noise Corruption** | **Awaiting test** | Double suppression: corruption + blend weight | Exp 15 — combines best of Exp 8 + Exp 13 |
-| **Output DFG** | **Testing** | Multi-conditioning output-level blend | Exp 13 — shows promise, perfectly linear |
-| **Noise Corruption (v4)** | **Testing** | Sweet spot at ~0.42 but low-end colorful interference | Exp 8 — genuine gradient but colorful bleed |
+| **Noise Corruption (v4)** | **PRIMARY — renamed to Apply Embedding Qwen** | Strength + scale controls | Exp 8 — only strategy with genuine gradient. Sweet spot ~0.42-1.0. Low-end colorful bleed below ~0.4. |
+| ~~Output DFG + Noise Corruption~~ | Removed | Incoherent images | Exp 15 — multi-conditioning blending is fundamentally broken |
+| ~~Output DFG~~ | Removed | Incoherent images — loses structure | Exp 13 — blending noise predictions from two competing compositions = muddy output |
 | ~~Noise Corruption (Hybrid v6)~~ | Failed | Text-mean + noise bump — binary | Same softmax lock-on as text-mean alone |
 | ~~Dual KV Scaling~~ | Removed | K+V scaling on attn1 | Exp 12 — no meaningful strength differentiation |
 | ~~Corridor-Gated KV~~ | Failed | Per-token distinctiveness + KV gating | Exp 14 — no meaningful strength differentiation |

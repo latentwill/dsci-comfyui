@@ -1,5 +1,5 @@
 # tests/test_noise_corrupt.py
-"""Tests for hybrid text-mean + noise interpolation."""
+"""Tests for apply_noise_corrupt (strength + scale for Qwen embeddings)."""
 
 import torch
 import torch.nn.functional as F
@@ -53,7 +53,8 @@ class TestNoiseCorrupt:
         embedding = make_embedding_dict(token_values=original)
         from scaling import apply_noise_corrupt
         sims = []
-        for s in [0.1, 0.25, 0.5, 0.75, 1.0]:
+        # Start at 0.25 — below that, noise floor skips concept tokens entirely
+        for s in [0.25, 0.5, 0.75, 1.0]:
             result = apply_noise_corrupt(conditioning, embedding, strength=s, seed=42)
             cond_tensor, _ = result[0]
             concept = cond_tensor[:, 32:, :].squeeze(0)
@@ -104,3 +105,56 @@ class TestNoiseCorrupt:
         from scaling import apply_noise_corrupt
         with pytest.raises(ValueError, match="doesn't match"):
             apply_noise_corrupt(conditioning, embedding, strength=0.5, seed=42)
+
+
+class TestScale:
+
+    def test_scale_one_matches_default(self, make_conditioning, make_embedding_dict):
+        """scale=1.0 should produce identical output to omitting scale."""
+        conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
+        embedding = make_embedding_dict(num_tokens=4, hidden_dim=3584)
+        from scaling import apply_noise_corrupt
+        r_default = apply_noise_corrupt(conditioning, embedding, strength=0.75, seed=42)
+        r_explicit = apply_noise_corrupt(conditioning, embedding, strength=0.75, seed=42, scale=1.0)
+        assert torch.allclose(r_default[0][0], r_explicit[0][0])
+
+    def test_scale_amplifies_concept_norms(self, make_conditioning, make_embedding_dict):
+        """scale>1 should produce higher concept token norms."""
+        conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
+        embedding = make_embedding_dict(num_tokens=4, hidden_dim=3584)
+        from scaling import apply_noise_corrupt
+        r1 = apply_noise_corrupt(conditioning, embedding, strength=0.75, seed=42, scale=1.0)
+        r2 = apply_noise_corrupt(conditioning, embedding, strength=0.75, seed=42, scale=2.0)
+        norm1 = r1[0][0][:, 32:, :].norm(dim=-1).mean()
+        norm2 = r2[0][0][:, 32:, :].norm(dim=-1).mean()
+        assert norm2 > norm1
+
+    def test_scale_zero_zeros_concept_tokens(self, make_conditioning, make_embedding_dict):
+        """scale=0 should produce zero-magnitude concept tokens."""
+        conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
+        embedding = make_embedding_dict(num_tokens=4, hidden_dim=3584)
+        from scaling import apply_noise_corrupt
+        result = apply_noise_corrupt(conditioning, embedding, strength=0.75, seed=42, scale=0.0)
+        concept_norms = result[0][0][:, 32:, :].norm(dim=-1)
+        assert torch.allclose(concept_norms, torch.zeros_like(concept_norms))
+
+    def test_scale_does_not_affect_text_tokens(self, make_conditioning, make_embedding_dict):
+        """scale should only affect concept tokens, not text."""
+        conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
+        original_text = conditioning[0][0].clone()
+        embedding = make_embedding_dict(num_tokens=4, hidden_dim=3584)
+        from scaling import apply_noise_corrupt
+        result = apply_noise_corrupt(conditioning, embedding, strength=0.75, seed=42, scale=3.0)
+        assert torch.allclose(result[0][0][:, :32, :], original_text)
+
+    def test_scale_proportional(self, make_conditioning, make_embedding_dict):
+        """Doubling scale should roughly double concept token norms."""
+        conditioning = make_conditioning(batch_size=1, seq_len=32, hidden_dim=3584)
+        embedding = make_embedding_dict(num_tokens=4, hidden_dim=3584)
+        from scaling import apply_noise_corrupt
+        r1 = apply_noise_corrupt(conditioning, embedding, strength=0.75, seed=42, scale=1.0)
+        r2 = apply_noise_corrupt(conditioning, embedding, strength=0.75, seed=42, scale=2.0)
+        norm1 = r1[0][0][:, 32:, :].norm(dim=-1).mean()
+        norm2 = r2[0][0][:, 32:, :].norm(dim=-1).mean()
+        ratio = (norm2 / norm1).item()
+        assert 1.9 < ratio < 2.1, f"Expected ratio ~2.0, got {ratio}"
