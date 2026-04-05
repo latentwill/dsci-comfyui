@@ -367,6 +367,40 @@ attn_logits[:, :, :, concept_positions] += bias  # before softmax
 
 **Risk:** May not be enough — 13% share might still be below the perceptual threshold for concept visibility. Quality degradation may start even at 2x.
 
+### Strategy D: Proximity Activation Steering (Exp 22)
+
+**Hypothesis:** Add concept direction as a residual to the attention OUTPUT at every transformer block, but only for tokens that are angularly close to concept tokens in the model's internal representation space. This is proximity tinting operating inside the model instead of on raw conditioning.
+
+**Method:** attn1 output patch via `set_model_attn1_output_patch`:
+```
+For each token in attention output:
+    sims = cosine_similarity(token, each concept_token)
+    nearest_sim, nearest_idx = max(sims)
+    gate = sigmoid((nearest_sim - 0.1) / 0.1)
+    token += gate * strength * nearest_concept_dir * token_norm
+```
+
+**Why it's fundamentally different from previous model patches:**
+- Exp 4/5/11/12/14 manipulated attention INPUTS (K, V) — fighting softmax
+- This operates on attention OUTPUT — after softmax has already computed
+- Previous patches tried to control attention weights; this adds a residual independently
+- Proximity gating means only nearby tokens are affected (not uniform like mean tinting)
+- Each concept token influences its own neighborhood in the model's evolving representation space
+
+**Why it should work for long prompts:**
+- Operates on ALL tokens (image latents + text), not just text conditioning
+- Image latent tokens (~4096 at 1024x1024) are the majority — and they're what becomes the image
+- Independent of text token count — concept influence comes from proximity in hidden state space, not from competing in softmax
+- At each transformer block, representations evolve — what's "nearby" changes per layer
+
+**Architecture:** Two-node pattern (Apply + Patch):
+- `KinamixActivationSteeringApply`: stores concept tokens + strength in conditioning metadata
+- `KinamixActivationSteeringPatch`: takes MODEL + CONDITIONING, registers attn1_output_patch
+
+**Parameters:** strength (0-1, default 0.1, step 0.01). Very fine-grained — this is a new intervention point with unknown sensitivity.
+
+**Risk:** Concept tokens are trained in 3584-dim conditioning space. The model's inner dim may differ (e.g., 3072). Dim mismatch handled by truncation/padding but the concept direction may not transfer cleanly to the model's representation space.
+
 ---
 
 ## Basin Phase Transition Discovery (2026-04-05)

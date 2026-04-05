@@ -126,6 +126,45 @@ Uses directional noise corruption — the only mechanism that produces smooth gr
 
 ---
 
+### Activation Steering Apply
+
+Prepare concept embedding for residual injection into the model's attention output. Must be paired with Activation Steering Patch.
+
+| Input | Type | Default | Range |
+|-------|------|---------|-------|
+| conditioning | CONDITIONING | — | — |
+| embedding | KINAMIX_EMBEDDING | — | — |
+| strength | FLOAT | 0.1 | 0.0 - 1.0 (step 0.01) |
+
+| Output | Type |
+|--------|------|
+| conditioning | CONDITIONING |
+
+### Activation Steering Patch
+
+Patch model to inject concept direction as a residual at every transformer block. Only steers tokens angularly close to concept tokens (proximity gating). Operates on attention OUTPUT, not inputs — bypasses softmax competition entirely.
+
+| Input | Type |
+|-------|------|
+| model | MODEL |
+| conditioning | CONDITIONING (from Activation Steering Apply) |
+
+| Output | Type |
+|--------|------|
+| model | MODEL |
+
+**Workflow:**
+```
+Load Embedding → Activation Steering Apply (strength=0.1) ─→ Activation Steering Patch → MODEL → KSampler
+                                                              ↑
+CLIP Encode → Apply Embedding Qwen (strength=0.75) ─────────→ KSampler positive
+                                                              MODEL input ──────────────┘
+```
+
+**Key difference:** Apply Embedding Qwen controls concept via noise corruption in conditioning space (proven for short prompts). Activation Steering injects concept inside the model at every block (experimental, targets long-prompt compensation). They can be used together.
+
+---
+
 ## Strength Guide
 
 ### Apply Embedding / DFG (DFG interpolation — legacy)
