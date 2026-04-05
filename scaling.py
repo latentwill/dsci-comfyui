@@ -407,3 +407,56 @@ def make_corridor_kv_attn1_patch(num_concept: int, gates: torch.Tensor):
 
 
 
+
+def make_activation_steering_patch(concept_tokens, strength: float):
+    """Create an attn1 output patch that adds concept direction as a residual.
+
+    Instead of fighting softmax (which controls attention weights), this adds
+    the concept direction AFTER attention has computed. The concept signal
+    enters the generation pathway directly, affecting all tokens (image + text)
+    at every transformer block.
+
+    Args:
+        concept_tokens: Concept embedding tokens, shape [num_concept, D]
+        strength: How much concept direction to add (0.0 = none, 1.0 = full)
+
+    Returns:
+        Callable(output, extra_options) → output tensor
+    """
+    import torch.nn.functional as F
+
+    concept_dir = F.normalize(concept_tokens.mean(dim=0), dim=0)  # [D]
+    call_count = [0]
+
+    def patch(output, extra_options):
+        if strength < 1e-6:
+            return output
+
+        call_count[0] += 1
+        if call_count[0] <= 3:
+            print(f"[Kinamix Activation Steering] PATCH FIRED #{call_count[0]}: "
+                  f"output={list(output.shape)}, strength={strength:.3f}")
+        elif call_count[0] == 4:
+            print(f"[Kinamix Activation Steering] (suppressing further logs)")
+
+        out_dim = output.shape[-1]
+        concept_d = concept_dir.shape[0]
+
+        if out_dim == concept_d:
+            direction = concept_dir.to(device=output.device, dtype=output.dtype)
+        elif out_dim < concept_d:
+            direction = concept_dir[:out_dim].to(device=output.device, dtype=output.dtype)
+            direction = F.normalize(direction, dim=0)
+        else:
+            direction = torch.zeros(out_dim, device=output.device, dtype=output.dtype)
+            direction[:concept_d] = concept_dir.to(device=output.device, dtype=output.dtype)
+            direction = F.normalize(direction, dim=0)
+
+        out_norm = output.norm(dim=-1, keepdim=True).mean()
+        if out_norm < 1e-6:
+            out_norm = torch.ones(1, device=output.device, dtype=output.dtype)
+        residual = strength * direction * out_norm
+
+        return output + residual
+
+    return patch
