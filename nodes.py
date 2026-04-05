@@ -554,6 +554,111 @@ class KinamixCorridorKVPatch:
         return (patched,)
 
 
+class KinamixDoubleBlockApply:
+    """Double Block Apply — prepare concept for hidden state injection.
+
+    Stores concept tokens and strength in conditioning metadata.
+    Must be paired with Kinamix Double Block Patch on the model.
+
+    Unlike attention patches (which fight softmax or never fire on MMDiT),
+    double_block patches fire AFTER each transformer block and modify
+    hidden states directly. Concept direction is added as a scaled
+    residual to the image stream.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 0.1, "min": 0.0, "max": 1.0,
+                    "step": 0.01, "round": 0.001,
+                }),
+            },
+            "optional": {
+                "block_start": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 1.0,
+                    "step": 0.1, "round": 0.01,
+                }),
+                "block_end": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 1.0,
+                    "step": 0.1, "round": 0.01,
+                }),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength, block_start=0.0, block_end=1.0):
+        from .scaling import prepare_double_block_steering
+        result = prepare_double_block_steering(conditioning, embedding, strength)
+        # Store block range in metadata
+        for i, (cond_tensor, metadata) in enumerate(result):
+            metadata["kinamix_db_block_start"] = block_start
+            metadata["kinamix_db_block_end"] = block_end
+            result[i] = (cond_tensor, metadata)
+        return (result,)
+
+
+class KinamixDoubleBlockPatch:
+    """Double Block Model Patch — concept injection into hidden states.
+
+    Patches set_model_patch("double_block") which fires AFTER each
+    MMDiT transformer block on Flux/Qwen-Image architectures.
+
+    Adds concept mean direction as a scaled residual to the image
+    hidden state stream. Bypasses softmax — concept enters generation
+    pathway directly regardless of attention competition.
+
+    block_start/block_end control which fraction of transformer blocks
+    receive injection (0.0=first, 1.0=last). Default: all blocks.
+
+    Requires conditioning prepared by Kinamix Double Block Apply.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("MODEL",)
+    RETURN_NAMES = ("model",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "conditioning": ("CONDITIONING",),
+            }
+        }
+
+    def execute(self, model, conditioning):
+        from .scaling import make_double_block_patch
+
+        _, metadata = conditioning[0]
+        concept_tokens = metadata.get("kinamix_db_concept_tokens")
+        strength = metadata.get("kinamix_db_strength", 0.0)
+        block_start = metadata.get("kinamix_db_block_start", 0.0)
+        block_end = metadata.get("kinamix_db_block_end", 1.0)
+
+        if concept_tokens is None:
+            print("[Kinamix Double Block] Warning: no concept tokens found. "
+                  "Use Kinamix Double Block Apply first.")
+            return (model,)
+
+        print(f"[Kinamix Double Block] Patching double_block: "
+              f"strength={strength:.3f}, blocks={block_start:.1f}-{block_end:.1f}")
+
+        patched = model.clone()
+        patch_fn = make_double_block_patch(concept_tokens, strength, block_start, block_end)
+        patched.set_model_patch(patch_fn, "double_block")
+
+        return (patched,)
+
+
 class KinamixActivationSteeringApply:
     """Activation Steering Apply — prepare concept for residual injection.
 

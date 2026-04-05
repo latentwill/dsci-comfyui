@@ -14,6 +14,8 @@ from .nodes import (
     KinamixCorridorKVPatch,
     KinamixActivationSteeringApply,
     KinamixActivationSteeringPatch,
+    KinamixDoubleBlockApply,
+    KinamixDoubleBlockPatch,
 )
 
 NODE_CLASS_MAPPINGS = {
@@ -30,6 +32,8 @@ NODE_CLASS_MAPPINGS = {
     "KinamixCorridorKVPatch": KinamixCorridorKVPatch,
     "KinamixActivationSteeringApply": KinamixActivationSteeringApply,
     "KinamixActivationSteeringPatch": KinamixActivationSteeringPatch,
+    "KinamixDoubleBlockApply": KinamixDoubleBlockApply,
+    "KinamixDoubleBlockPatch": KinamixDoubleBlockPatch,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -46,6 +50,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "KinamixCorridorKVPatch": "Kinamix Corridor KV Patch",
     "KinamixActivationSteeringApply": "Kinamix Activation Steering Apply",
     "KinamixActivationSteeringPatch": "Kinamix Activation Steering Patch",
+    "KinamixDoubleBlockApply": "Kinamix Double Block Apply",
+    "KinamixDoubleBlockPatch": "Kinamix Double Block Patch",
 }
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]

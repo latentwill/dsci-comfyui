@@ -408,6 +408,114 @@ def make_corridor_kv_attn1_patch(num_concept: int, gates: torch.Tensor):
 
 
 
+def prepare_double_block_steering(
+    conditioning: list,
+    embedding: dict,
+    strength: float,
+) -> list:
+    """Prepare conditioning for Double Block Patch.
+
+    Stores concept tokens and strength in metadata. The concept tokens
+    are NOT appended to conditioning — they're injected as residuals
+    directly into the model's hidden states via set_model_patch("double_block").
+
+    Must be paired with KinamixDoubleBlockPatch on the model pathway.
+    """
+    _validate_dims(conditioning, embedding)
+
+    result = copy.deepcopy(conditioning)
+    for i, (cond_tensor, metadata) in enumerate(result):
+        metadata["kinamix_db_concept_tokens"] = embedding["tokens"]
+        metadata["kinamix_db_strength"] = strength
+        result[i] = (cond_tensor, metadata)
+    return result
+
+
+def make_double_block_patch(concept_tokens, strength: float, block_start: float = 0.0, block_end: float = 1.0):
+    """Create a double_block patch that injects concept direction into img hidden states.
+
+    Fires AFTER each MMDiT transformer block. Adds concept mean direction
+    as a scaled residual to every image token. Bypasses softmax entirely —
+    operates on hidden states, not attention weights.
+
+    Args:
+        concept_tokens: Concept embedding tokens, shape [num_concept, D]
+        strength: Injection strength (0.0 = none, 1.0 = full residual)
+        block_start: Fraction of blocks to start injection (0.0 = first block)
+        block_end: Fraction of blocks to end injection (1.0 = last block)
+
+    Returns:
+        Callable(h, transformer_options) → h
+        where h is a dict {"img": tensor, "txt": tensor, "block_index": i, ...}
+    """
+    import torch.nn.functional as F
+
+    # Precompute concept mean direction (normalized)
+    concept_mean = concept_tokens.mean(dim=0)  # [D]
+    concept_dir = F.normalize(concept_mean.unsqueeze(0), dim=-1)  # [1, D]
+
+    # Also precompute per-token directions for proximity matching
+    concept_normed = F.normalize(concept_tokens, dim=-1)  # [num_concept, D]
+
+    call_count = [0]
+    total_blocks = [0]  # discover total block count from max block_index seen
+
+    def patch(h, transformer_options):
+        if strength < 1e-6:
+            return h
+
+        img = h["img"]
+        block_idx = h.get("block_index", 0)
+
+        # Track total blocks for block range filtering
+        if block_idx + 1 > total_blocks[0]:
+            total_blocks[0] = block_idx + 1
+
+        # Block range gating: only inject in specified range
+        if total_blocks[0] > 1:
+            block_frac = block_idx / max(total_blocks[0] - 1, 1)
+            if block_frac < block_start or block_frac > block_end:
+                return h
+
+        call_count[0] += 1
+        if call_count[0] <= 3:
+            print(f"[Kinamix Double Block] PATCH FIRED #{call_count[0]}: "
+                  f"block={block_idx}, img={list(img.shape)}, "
+                  f"strength={strength:.3f}")
+        elif call_count[0] == 4:
+            print(f"[Kinamix Double Block] (suppressing further logs)")
+
+        # Project concept direction to img hidden dim if needed
+        img_dim = img.shape[-1]
+        concept_d = concept_dir.shape[-1]
+
+        if img_dim == concept_d:
+            c_dir = concept_dir.to(device=img.device, dtype=img.dtype)
+        elif img_dim < concept_d:
+            c_dir = F.normalize(concept_dir[:, :img_dim], dim=-1).to(
+                device=img.device, dtype=img.dtype
+            )
+        else:
+            # Pad with zeros if concept dim < img dim
+            padded = torch.zeros(1, img_dim, device=img.device, dtype=img.dtype)
+            padded[:, :concept_d] = concept_dir.to(device=img.device, dtype=img.dtype)
+            c_dir = F.normalize(padded, dim=-1)
+
+        # Scale residual by token magnitudes so injection is proportional
+        # to the hidden state scale at this layer
+        img_norms = img.norm(dim=-1, keepdim=True).clamp(min=1e-8)  # [B, seq, 1]
+        mean_norm = img_norms.mean()
+
+        # Add concept direction residual to all image tokens
+        # c_dir: [1, D] → broadcast to [B, seq, D]
+        residual = strength * c_dir * mean_norm
+        h["img"] = img + residual
+
+        return h
+
+    return patch
+
+
 def make_activation_steering_patch(concept_tokens, strength: float):
     """Create an attn1 output patch that adds concept residual via proximity.
 

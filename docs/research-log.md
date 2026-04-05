@@ -517,6 +517,91 @@ slider 100% → effective 1.00 → full concept
 
 ---
 
+## Proposed Experiments (Untested)
+
+### Exp 23: Combined Noise Corruption + Proximity Tinting
+
+| | |
+|---|---|
+| **Hypothesis** | Noise corruption (controls concept token strength) + proximity tinting (boosts concept presence in text tokens) are orthogonal mechanisms. Coupling them via strength should give smooth control at any prompt length. |
+| **Method** | Apply noise corruption to concept tokens AND proximity tinting to text tokens, with `effective_tint = concept_tint * strength` so both weaken together. |
+| **Ed's notes** | We did try this — didn't work. Maybe another way to combine them. |
+| **Status** | TRIED — FAILED. Needs rethink if revisited. |
+
+### Exp 24: Selective Text Token Noise Corruption
+
+| | |
+|---|---|
+| **Hypothesis** | Instead of boosting concept signal, suppress competing text tokens. Corrupt text tokens farthest from concept (lowest cosine sim) with noise to reduce their attention pull. |
+| **Method** | For each text token: compute max cosine sim to any concept token. If below threshold, lerp toward noise proportional to distance. |
+| **Ed's notes** | Seems it will have similar result to Exp 23. |
+| **Status** | UNTESTED — likely same failure mode as 23. Low priority. |
+
+### Exp 25: Concept Token Interleaving
+
+| | |
+|---|---|
+| **Hypothesis** | Concept tokens at end-of-sequence may suffer positional attention bias in long sequences. Interleaving concept tokens among text tokens could restore trained attention patterns. |
+| **Method** | Distribute concept tokens evenly throughout the sequence instead of appending at end. |
+| **Ed's notes** | Hack. |
+| **Status** | UNTESTED — low priority. |
+
+### Exp 26: Adaptive Noise Parameters by Prompt Length
+
+| | |
+|---|---|
+| **Hypothesis** | Noise corruption params (curve=1.25, noise_floor=0.15) were tuned for short prompts. Long prompts need gentler curve and lower noise floor since attention share baseline is already lower. |
+| **Method** | Scale curve and noise_floor inversely with prompt length ratio. |
+| **Ed's notes** | Seems similar to Exp 23 — same category of approach. |
+| **Status** | UNTESTED — low priority. |
+
+### Exp 27: Negative Conditioning Asymmetric Corruption
+
+| | |
+|---|---|
+| **Hypothesis** | Remove concept tokens from negative conditioning so CFG delta pushes harder toward concept: `guided = uncond + cfg * (cond_with_concept - uncond_without_concept)`. |
+| **Method** | Apply maximum noise corruption (strength=0) to concept tokens in negative conditioning only. |
+| **Ed's notes** | Hack — wrecks negative conditioning. |
+| **Status** | UNTESTED — rejected. |
+
+### Exp 28: Basin-Aware Auto-Tinting
+
+| | |
+|---|---|
+| **Hypothesis** | Auto-compute tint to sit just below basin boundary (~0.60) for maximum concept influence while staying text-interpretable. |
+| **Method** | `auto_tint = 0.60 * prompt_ratio * strength` where prompt_ratio scales with text length. |
+| **Ed's notes** | Basin loses all text encoding — will not follow prompt. |
+| **Status** | UNTESTED — rejected. Basin approach fundamentally incompatible with prompt adherence. |
+
+### Exp 29: Double Block Patch — Hidden State Concept Injection
+
+| | |
+|---|---|
+| **Hypothesis** | All attn1/attn2 patch points are dead ends on MMDiT. `set_model_output_block_patch` is UNet-only (dead end). But `set_model_patch("double_block")` fires AFTER each MMDiT transformer block with direct access to img/txt hidden states. Injecting concept direction as a residual into the img stream bypasses softmax entirely. |
+| **Method** | Compute concept mean direction, normalize. At each transformer block, add `strength * concept_dir * mean_img_norm` as residual to all image tokens. Block range controls (block_start/block_end) allow targeting early (composition) vs late (detail) blocks. |
+| **Implementation** | `KinamixDoubleBlockApply` + `KinamixDoubleBlockPatch` nodes. Patch receives `{"img": tensor, "txt": tensor, "block_index": i}`. |
+| **Why** | This is the ONLY MMDiT-compatible post-block hook that fires in ComfyUI. Unlike attention patches that fight softmax, this operates on hidden states directly. |
+| **Ed's notes** | This is the direction — need a different injection point. |
+| **Status** | IMPLEMENTED — **awaiting test**. |
+
+### MMDiT Patch Point Investigation (2026-04-05)
+
+Comprehensive audit of ComfyUI model patch points for Qwen-Image/Flux:
+
+| Patch Point | MMDiT? | Tested? | Result |
+|---|---|---|---|
+| `set_model_attn1_patch` | Fires | Yes (Exp 11,12,14) | Binary — softmax locks on |
+| `set_model_attn1_output_patch` | Never fires | Yes (Exp 22) | No-op on fused attention |
+| `set_model_attn2_patch` | Never fires | Yes (Exp 4,5) | No-op — no cross-attention in MMDiT |
+| `set_model_attn2_replace` | Never fires | Yes (Exp 5) | No-op |
+| `set_model_output_block_patch` | **UNet-only** | Investigated | Dead end — does not exist for MMDiT |
+| `set_model_input_block_patch` | **UNet-only** | Investigated | Dead end — no input blocks in MMDiT |
+| **`set_model_patch("double_block")`** | **Fires** | **Exp 29** | **Awaiting test** — fires after each transformer block, receives img+txt tensors |
+| `set_model_patch("post_input")` | Fires | Not tested | Fires once after initial projection |
+| `set_model_unet_function_wrapper` | Fires | Not tested | Wraps entire forward pass |
+
+---
+
 ## References
 
 - arXiv:2603.17998 — "The Unreasonable Effectiveness of Text Embedding Interpolation for Continuous Image Steering"
