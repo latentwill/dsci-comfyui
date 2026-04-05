@@ -241,7 +241,7 @@ def apply_noise_corrupt(
             text_len = cond_tensor.shape[1]
             ratio = text_len / _REF_TEXT_LEN
             if ratio > 1.0:
-                tint = min(0.6, (ratio - 1.0) * 0.5)
+                tint = min(1.0, (ratio - 1.0) * 0.5)
 
         if tint > 0:
             # Couple tint to strength: tint scales with effective so that
