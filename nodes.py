@@ -554,4 +554,88 @@ class KinamixCorridorKVPatch:
         return (patched,)
 
 
+class KinamixActivationSteeringApply:
+    """Activation Steering Apply — prepare concept for residual injection.
+
+    Stores concept tokens and strength in conditioning metadata.
+    Must be paired with Kinamix Activation Steering Patch on the model.
+
+    Unlike attention-based methods that fight softmax, activation steering
+    adds concept direction as a residual to attention OUTPUT at every
+    transformer block. Works on all tokens (image + text), independent
+    of prompt length.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 0.1, "min": 0.0, "max": 1.0,
+                    "step": 0.01, "round": 0.001,
+                }),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength):
+        import copy
+        result = copy.deepcopy(conditioning)
+        for i, (cond_tensor, metadata) in enumerate(result):
+            metadata["kinamix_steering_tokens"] = embedding["tokens"]
+            metadata["kinamix_steering_strength"] = strength
+            result[i] = (cond_tensor, metadata)
+        return (result,)
+
+
+class KinamixActivationSteeringPatch:
+    """Activation Steering Model Patch — concept residual at every block.
+
+    Patches attn1 OUTPUT (post-attention) to add concept direction as a
+    residual to all tokens. Bypasses softmax — concept enters generation
+    pathway directly regardless of prompt length.
+
+    Requires conditioning prepared by Kinamix Activation Steering Apply.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("MODEL",)
+    RETURN_NAMES = ("model",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "conditioning": ("CONDITIONING",),
+            }
+        }
+
+    def execute(self, model, conditioning):
+        from .scaling import make_activation_steering_patch
+
+        _, metadata = conditioning[0]
+        concept_tokens = metadata.get("kinamix_steering_tokens")
+        strength = metadata.get("kinamix_steering_strength", 0.0)
+
+        if concept_tokens is None:
+            print("[Kinamix Activation Steering] Warning: no concept tokens found. "
+                  "Use Kinamix Activation Steering Apply first.")
+            return (model,)
+
+        print(f"[Kinamix Activation Steering] Patching attn1 output: "
+              f"strength={strength:.3f}")
+
+        patched = model.clone()
+        patch_fn = make_activation_steering_patch(concept_tokens, strength)
+        patched.set_model_attn1_output_patch(patch_fn)
+
+        return (patched,)
 
