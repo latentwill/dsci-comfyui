@@ -10,7 +10,7 @@ V-Only (model patch):
   - KinamixVOnlyApply + KinamixVOnlyPatch: K-zero + V-scale on attn2
 
 V2 Strength Strategies:
-  - KinamixApplyEmbeddingQwen: Primary node for Qwen embeddings (strength + scale)
+  - KinamixApplyEmbeddingQwen: Primary node for Qwen embeddings (strength control)
   - KinamixGatedAttn1Apply + KinamixGatedAttn1Patch: K-scaling on attn1 (MMDiT)
 """
 
@@ -341,7 +341,7 @@ class KinamixVOnlyPatch:
 
 
 class KinamixApplyEmbeddingQwen:
-    """Apply Kinamix embedding to Qwen conditioning with strength and scale.
+    """Apply Kinamix embedding to Qwen conditioning with strength control.
 
     Primary node for Qwen-Image (Flux 2 Klein) embeddings. Uses noise
     corruption for smooth concept strength control on MMDiT architectures.
@@ -351,8 +351,6 @@ class KinamixApplyEmbeddingQwen:
       0.0 → no concept (baseline)
       0.5 → moderate (sweet spot)
       1.0 → full concept
-    scale (0-5): Magnitude multiplier on concept tokens after corruption.
-      1.0 → natural magnitude. Higher → louder tokens.
 
     Model-agnostic: works on any MMDiT/joint-attention architecture.
     """
@@ -372,10 +370,6 @@ class KinamixApplyEmbeddingQwen:
                     "default": 0.75, "min": 0.0, "max": 1.0,
                     "step": 0.05, "round": 0.01,
                 }),
-                "scale": ("FLOAT", {
-                    "default": 1.0, "min": 0.0, "max": 5.0,
-                    "step": 0.05, "round": 0.01,
-                }),
                 "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
             },
             "optional": {
@@ -386,9 +380,9 @@ class KinamixApplyEmbeddingQwen:
             }
         }
 
-    def execute(self, conditioning, embedding, strength, scale, seed, curve=1.25):
+    def execute(self, conditioning, embedding, strength, seed, curve=1.25):
         from .scaling import apply_noise_corrupt
-        result = apply_noise_corrupt(conditioning, embedding, strength, seed, curve, scale)
+        result = apply_noise_corrupt(conditioning, embedding, strength, seed, curve)
         return (result,)
 
 

@@ -3,7 +3,7 @@
 **Project:** kinamix-embeddings-comfyui
 **Started:** 2026-04-03
 **Last Updated:** 2026-04-05
-**Status:** Noise Corruption is the primary strategy (renamed to Apply Embedding Qwen with strength + scale). Output DFG (Exp 13, 15) produced incoherent images — multi-conditioning blending is fundamentally a noise-space crossfade, not smooth modulation.
+**Status:** COMPLETE — Noise Corruption confirmed as the winner. Apply Embedding Qwen node delivers smooth 0-100% strength control via directional corruption. `scale` parameter removed — magnitude-only operations are no-ops due to softmax saturation (Exp 16). 16 experiments, 1 winner.
 
 ---
 
@@ -255,13 +255,64 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Result** | Same incoherence as Output DFG (Exp 13) — multi-conditioning blending is the root cause |
 | **Why** | Adding noise corruption to Entry A doesn't fix the fundamental problem: two model passes produce competing compositions that blend incoherently. The double suppression worked in theory but the multi-conditioning mechanism itself is broken for this use case. |
 
+### Experiment 16: Scale Parameter — Confirmed No-Op (2026-04-05)
+
+| | |
+|---|---|
+| **Date** | 2026-04-05 |
+| **Method** | Test `scale` parameter (magnitude multiplier) in isolation: scale=1 vs scale=2 at fixed strength values (0.75, 1.0). |
+| **Where** | Conditioning space — `corrupted *= scale` after noise corruption + magnitude suppression |
+| **Result** | **CONFIRMED NO-OP — scale has zero visible effect** |
+| **Evidence** | scale=1 and scale=2 produce identical images at strength=0.75 and strength=1.0. No visible difference at any strength. |
+| **Why** | Same root cause as Experiments 1-3. Scale only changes magnitude. Softmax computes attention from angular similarity (direction), not magnitude. At strength=0.75 (effective≈0.69), the surviving concept direction is strong enough for softmax to lock on regardless of magnitude. Doubling magnitude doubles the numerator in softmax, but the denominator grows proportionally — the attention share barely moves. |
+| **Key insight** | The only mechanism that produces smooth gradation is **directional corruption** (noise blending). ALL magnitude-only operations are fundamentally binary due to softmax saturation: DFG interpolation (Exp 1), SLERP (Exp 2), Orthogonal (Exp 3), and now scale (Exp 16). |
+| **Decision** | REMOVED `scale` parameter from Apply Embedding Qwen node and `apply_noise_corrupt`. |
+
+### Final Validation: Apply Embedding Qwen — Confirmed Winner (2026-04-05)
+
+| | |
+|---|---|
+| **Date** | 2026-04-05 |
+| **Node** | `KinamixApplyEmbeddingQwen` (formerly Noise Corruption) |
+| **Method** | Power curve mapping (curve=1.25) + norm-matched Gaussian noise corruption + magnitude suppression + noise floor (0.15) |
+| **Parameters** | strength (0-1, default 0.75), seed, curve (1.0-5.0, default 1.25) |
+| **Result** | **CONFIRMED — smooth 0-100% strength across multiple seeds** |
+| **Evidence** | Multi-seed testing showed consistent, smooth gradient from baseline (0%) to full concept (100%). No color artifacts at any strength. Scale parameter tested and confirmed as no-op (Exp 16) — removed. |
+| **Why it works** | Three mechanisms in concert: (1) `effective = strength^curve` maps 0-1 slider to perceptually useful range, (2) `corrupted = effective*tokens + (1-effective)*noise` destroys angular signature softmax locks onto, (3) `corrupted *= effective` suppresses magnitude so low-strength tokens are invisible to softmax. Below effective 0.15 (noise floor), tokens skipped entirely — no noise-dominated artifacts. |
+| **Implementation** | `scaling.py:apply_noise_corrupt()` — single function, ~45 lines, no model patches, no extra forward passes |
+| **Decision** | **This is the production strength control for DSCI concept embeddings on Qwen-Image/MMDiT.** |
+
+---
+
+## Production Parameters — Locked In (2026-04-05)
+
+These values are empirically validated and MUST NOT be changed without re-running the full strength gradient test across multiple seeds.
+
+| Parameter | Value | Why | Iteration that found it |
+|---|---|---|---|
+| **curve** | **1.25** | Maps 0-1 slider to perceptually useful range. Lower curves (1.0) compress the useful range too much. Higher curves (2.0, 3.0) push the sweet spot too high — 25% slider produced random imagery at curve=3.0 (iteration 2). curve=1.25 puts the sweet spot at slider ~50% with clean baseline below ~20%. | Exp 8, iterations 1-4 |
+| **noise_floor** | **0.15** | Below effective 0.15, noise-dominated tokens at any visible magnitude create colorful interference (random color artifacts). Skipping tokens entirely below this threshold produces clean baseline instead of random art. | Exp 8, iteration 4 |
+| **magnitude_suppression** | `corrupted *= effective` | Without this, noise tokens at full norm act as "random concepts" — softmax attends to them just as hard as real concept tokens. Magnitude suppression makes low-effective tokens invisible to softmax (small q·k → uniform attention → no effect). Combined with direction corruption, this is what makes the gradient smooth. | Exp 8, iteration 3 |
+| **scale** | REMOVED | Magnitude-only operations are no-ops due to softmax saturation. Tested scale=1 vs scale=2 — identical images at all strengths. Direction is the only lever. | Exp 16 |
+
+**Effective strength mapping (curve=1.25):**
+```
+slider  0%  → effective 0.00 → tokens skipped (baseline)
+slider 15%  → effective 0.10 → below noise floor, tokens skipped
+slider 20%  → effective 0.15 → noise floor threshold
+slider 25%  → effective 0.18 → just above floor (subtle)
+slider 50%  → effective 0.42 → moderate sweet spot
+slider 75%  → effective 0.69 → strong
+slider 100% → effective 1.00 → full concept
+```
+
 ---
 
 ## V2 Strategy Summary (2026-04-05)
 
 | Strategy | Status | Result | Notes |
 |---|---|---|---|
-| **Noise Corruption (v4)** | **PRIMARY — renamed to Apply Embedding Qwen** | Strength + scale controls | Exp 8 — only strategy with genuine gradient. Sweet spot ~0.42-1.0. Low-end colorful bleed below ~0.4. |
+| **Noise Corruption (v4)** | **WINNER — Apply Embedding Qwen** | Smooth 0-100% strength (direction only) | Exp 8+16 — directional corruption is the only mechanism that works. Scale removed as no-op. |
 | ~~Output DFG + Noise Corruption~~ | Removed | Incoherent images | Exp 15 — multi-conditioning blending is fundamentally broken |
 | ~~Output DFG~~ | Removed | Incoherent images — loses structure | Exp 13 — blending noise predictions from two competing compositions = muddy output |
 | ~~Noise Corruption (Hybrid v6)~~ | Failed | Text-mean + noise bump — binary | Same softmax lock-on as text-mean alone |

@@ -2,7 +2,7 @@
 """Strength scaling strategies for Kinamix DSCI concept embeddings.
 
 Strategies for smooth concept strength control:
-  - apply_noise_corrupt: Primary strategy — noise corruption + scale for Qwen embeddings
+  - apply_noise_corrupt: Primary strategy — noise corruption for Qwen embeddings
   - V-Only: Value-only scaling via model attention patch (attn2)
   - Gated attn1: K-scaling in joint attention (MMDiT compatible)
 """
@@ -119,18 +119,13 @@ def apply_noise_corrupt(
     strength: float,
     seed: int = 42,
     curve: float = 1.25,
-    scale: float = 1.0,
 ) -> list:
     """Apply concept embedding with noise corruption for smooth strength control.
 
-    Two independent controls:
-      strength (0-1): How much of the concept's angular direction is preserved.
-        Controls directional corruption via norm-matched Gaussian noise.
-        strength=1.0 → original concept direction (full concept).
-        strength=0.0 → no concept tokens (baseline).
-      scale (0-5): Magnitude multiplier on the final corrupted tokens.
-        Amplifies or attenuates concept token norms after corruption.
-        scale=1.0 → natural magnitude. scale>1.0 → louder tokens.
+    strength (0-1): How much of the concept's angular direction is preserved.
+      Controls directional corruption via norm-matched Gaussian noise.
+      strength=1.0 → original concept direction (full concept).
+      strength=0.0 → no concept tokens (baseline).
 
     Three mechanisms work together:
     1. Power curve: `effective = strength^curve` maps slider to useful range.
@@ -146,6 +141,10 @@ def apply_noise_corrupt(
     Noise floor (0.15): below this effective threshold, tokens are skipped
     entirely. Noise-dominated tokens at visible magnitude create random
     colorful interference — better to produce baseline than random art.
+
+    Note: magnitude-only scaling (former `scale` parameter) was removed because
+    softmax attention saturates on direction — magnitude changes have no effect
+    once the concept's angular signature is established (Experiment 16).
     """
     _validate_dims(conditioning, embedding)
 
@@ -181,8 +180,6 @@ def apply_noise_corrupt(
         # are invisible to softmax (small q·k → uniform attention → no effect).
         # Without this, noise tokens at full norm act as "random concepts."
         corrupted = corrupted * effective
-        # Scale: additional magnitude control independent of direction corruption
-        corrupted = corrupted * scale
 
         combined = torch.cat([cond_tensor, corrupted], dim=1)
 

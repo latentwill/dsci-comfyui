@@ -106,7 +106,29 @@ CLIP Encode (negative) ───→              → negative → KSampler negat
 KSampler cfg=3.5
 ```
 
+### Apply Embedding Qwen
+
+Primary node for Qwen-Image (Flux 2 Klein) embeddings. Uses noise corruption for smooth concept strength control on MMDiT architectures.
+
+| Input | Type | Default | Range |
+|-------|------|---------|-------|
+| conditioning | CONDITIONING | — | — |
+| embedding | KINAMIX_EMBEDDING | — | — |
+| strength | FLOAT | 0.75 | 0.0 - 1.0 (step 0.05) |
+| seed | INT | 42 | 0 - 4294967295 |
+| curve (optional) | FLOAT | 1.25 | 1.0 - 5.0 (step 0.25) |
+
+| Output | Type |
+|--------|------|
+| conditioning | CONDITIONING |
+
+Uses directional noise corruption — the only mechanism that produces smooth gradation on MMDiT architectures. Magnitude-only scaling is a no-op due to softmax saturation (see Experiment 16 in research log).
+
+---
+
 ## Strength Guide
+
+### Apply Embedding / DFG (DFG interpolation — legacy)
 
 | Value | Effect | Use case |
 |-------|--------|----------|
@@ -118,3 +140,15 @@ KSampler cfg=3.5
 | 1.0 | Maximum | Full token injection |
 
 Sweet spot: **0.01-0.05** for style transfer that preserves prompt fidelity.
+
+### Apply Embedding Qwen (noise corruption)
+
+| Value | Effect | Use case |
+|-------|--------|----------|
+| 0.0 | No concept | Baseline — tokens skipped entirely |
+| 0.25 | Subtle | Just above noise floor (effective ~0.18) |
+| 0.50 | Moderate (sweet spot) | Balanced (effective ~0.42) |
+| 0.75 | Strong (default) | Clear concept presence (effective ~0.69) |
+| 1.00 | Full | Complete concept direction preserved |
+
+Sweet spot: **0.50-0.75** for smooth concept presence that respects the prompt.
