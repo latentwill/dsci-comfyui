@@ -113,12 +113,18 @@ def make_v_only_attn_patch(num_concept: int, strength: float):
 
 
 
+# Reference sequence length from training previews (~15 text + ~5 concept).
+# Prompts at or below this length get no compensation.
+_PROMPT_REF_LEN = 20
+
+
 def apply_noise_corrupt(
     conditioning: list,
     embedding: dict,
     strength: float,
     seed: int = 42,
     curve: float = 1.25,
+    prompt_compensate: bool = False,
 ) -> list:
     """Apply concept embedding with noise corruption for smooth strength control.
 
@@ -126,6 +132,11 @@ def apply_noise_corrupt(
       Controls directional corruption via norm-matched Gaussian noise.
       strength=1.0 → original concept direction (full concept).
       strength=0.0 → no concept tokens (baseline).
+
+    prompt_compensate: When True, reduces directional corruption for longer
+      prompts so concept tokens maintain competitive attention share. At
+      reference length (~20 tokens) no adjustment is made. Longer prompts
+      push effective toward 1.0 (less corruption = stronger concept direction).
 
     Three mechanisms work together:
     1. Power curve: `effective = strength^curve` maps slider to useful range.
@@ -167,6 +178,17 @@ def apply_noise_corrupt(
         tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
         tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
 
+        # Prompt length compensation: reduce corruption for longer prompts
+        # so concept direction survives against more text competition.
+        # Uses sqrt of length ratio for gentle compensation.
+        eff = effective
+        if prompt_compensate:
+            total_len = cond_tensor.shape[1] + num_concept
+            if total_len > _PROMPT_REF_LEN:
+                ratio = total_len / _PROMPT_REF_LEN
+                compensation = 1.0 - (1.0 / (ratio ** 0.5))
+                eff = min(eff + compensation * (1.0 - eff), 1.0)
+
         gen = torch.Generator(device=tokens.device)
         gen.manual_seed(seed)
         noise = torch.randn(tokens.shape, generator=gen, dtype=tokens.dtype, device=tokens.device)
@@ -175,11 +197,11 @@ def apply_noise_corrupt(
         noise = noise * (token_norms / noise_norms)
 
         # Direction corruption: blend concept toward random noise
-        corrupted = effective * tokens + (1.0 - effective) * noise
+        corrupted = eff * tokens + (1.0 - eff) * noise
         # Magnitude suppression: scale norms down so low-strength tokens
         # are invisible to softmax (small q·k → uniform attention → no effect).
         # Without this, noise tokens at full norm act as "random concepts."
-        corrupted = corrupted * effective
+        corrupted = corrupted * eff
 
         combined = torch.cat([cond_tensor, corrupted], dim=1)
 
