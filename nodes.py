@@ -653,11 +653,23 @@ class KinamixDoubleBlockPatch:
               f"strength={strength:.3f}, blocks={block_start:.1f}-{block_end:.1f}")
 
         patched = model.clone()
-        patch_fn = make_double_block_patch(concept_tokens, strength, block_start, block_end)
-        # Register as block replacement for all double blocks
-        # set_model_patch_replace uses key ("double_block", block_index)
-        # To patch ALL blocks, we use set_model_patch which appends to patches list
-        patched.set_model_patch(patch_fn, "double_block")
+
+        # Discover number of double blocks from the model's diffusion_model
+        diff_model = patched.model.diffusion_model
+        if hasattr(diff_model, 'double_blocks'):
+            num_blocks = len(diff_model.double_blocks)
+        elif hasattr(diff_model, 'joint_blocks'):
+            num_blocks = len(diff_model.joint_blocks)
+        else:
+            num_blocks = 19  # fallback: common MMDiT block count
+
+        print(f"[Kinamix Double Block] Registering patch_replace on {num_blocks} blocks")
+
+        # Register as block replacement for each double block
+        # set_model_patch_replace stores in patches_replace["dit"][("double_block", i)]
+        for i in range(num_blocks):
+            patch_fn = make_double_block_patch(concept_tokens, strength, block_start, block_end, i, num_blocks)
+            patched.set_model_patch_replace(patch_fn, "double_block", "dit", i)
 
         return (patched,)
 

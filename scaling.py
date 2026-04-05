@@ -431,22 +431,23 @@ def prepare_double_block_steering(
     return result
 
 
-def make_double_block_patch(concept_tokens, strength: float, block_start: float = 0.0, block_end: float = 1.0):
-    """Create a double_block patch that injects concept direction into img hidden states.
+def make_double_block_patch(concept_tokens, strength: float, block_start: float = 0.0, block_end: float = 1.0, block_index: int = 0, num_blocks: int = 19):
+    """Create a double_block replacement patch for a specific block index.
 
-    Fires AFTER each MMDiT transformer block. Adds concept mean direction
-    as a scaled residual to every image token. Bypasses softmax entirely —
-    operates on hidden states, not attention weights.
+    Registered via set_model_patch_replace("double_block", "dit", block_index).
+    Calls the original block, then adds concept mean direction as a scaled
+    residual to every image token. Bypasses softmax entirely.
 
     Args:
         concept_tokens: Concept embedding tokens, shape [num_concept, D]
         strength: Injection strength (0.0 = none, 1.0 = full residual)
         block_start: Fraction of blocks to start injection (0.0 = first block)
         block_end: Fraction of blocks to end injection (1.0 = last block)
+        block_index: Which block this patch replaces
+        num_blocks: Total number of double blocks in the model
 
     Returns:
-        Callable(h, transformer_options) → h
-        where h is a dict {"img": tensor, "txt": tensor, "block_index": i, ...}
+        Callable(args, extra_args) → output_dict
     """
     import torch.nn.functional as F
 
@@ -454,41 +455,26 @@ def make_double_block_patch(concept_tokens, strength: float, block_start: float 
     concept_mean = concept_tokens.mean(dim=0)  # [D]
     concept_dir = F.normalize(concept_mean.unsqueeze(0), dim=-1)  # [1, D]
 
-    # Also precompute per-token directions for proximity matching
-    concept_normed = F.normalize(concept_tokens, dim=-1)  # [num_concept, D]
+    # Check block range at creation time
+    block_frac = block_index / max(num_blocks - 1, 1)
+    in_range = block_frac >= block_start and block_frac <= block_end
 
     call_count = [0]
-    total_blocks = [0]  # discover total block count from max block_index seen
 
     def patch(args, extra_args):
-        """Block replacement patch. Calls original block, then adds concept residual.
-
-        args: {"img": x, "txt": context, "vec": c_mod, "pe": pe, ...}
-        extra_args: {"original_block": callable, ...}
-        """
+        """Block replacement patch. Calls original block, then adds concept residual."""
         # Run the original transformer block first
         out = extra_args["original_block"](args)
 
-        if strength < 1e-6:
+        if strength < 1e-6 or not in_range:
             return out
 
         img = out["img"]
-        block_idx = args.get("block_index", extra_args.get("block_index", 0))
-
-        # Track total blocks for block range filtering
-        if block_idx + 1 > total_blocks[0]:
-            total_blocks[0] = block_idx + 1
-
-        # Block range gating: only inject in specified range
-        if total_blocks[0] > 1:
-            block_frac = block_idx / max(total_blocks[0] - 1, 1)
-            if block_frac < block_start or block_frac > block_end:
-                return out
 
         call_count[0] += 1
         if call_count[0] <= 3:
             print(f"[Kinamix Double Block] PATCH FIRED #{call_count[0]}: "
-                  f"block={block_idx}, img={list(img.shape)}, "
+                  f"block={block_index}/{num_blocks}, img={list(img.shape)}, "
                   f"strength={strength:.3f}")
         elif call_count[0] == 4:
             print(f"[Kinamix Double Block] (suppressing further logs)")
@@ -504,7 +490,6 @@ def make_double_block_patch(concept_tokens, strength: float, block_start: float 
                 device=img.device, dtype=img.dtype
             )
         else:
-            # Pad with zeros if concept dim < img dim
             padded = torch.zeros(1, img_dim, device=img.device, dtype=img.dtype)
             padded[:, :concept_d] = concept_dir.to(device=img.device, dtype=img.dtype)
             c_dir = F.normalize(padded, dim=-1)
@@ -515,7 +500,6 @@ def make_double_block_patch(concept_tokens, strength: float, block_start: float 
         mean_norm = img_norms.mean()
 
         # Add concept direction residual to all image tokens
-        # c_dir: [1, D] → broadcast to [B, seq, D]
         residual = strength * c_dir * mean_norm
         out["img"] = img + residual
 
