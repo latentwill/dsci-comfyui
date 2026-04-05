@@ -674,6 +674,92 @@ class KinamixDoubleBlockPatch:
         return (patched,)
 
 
+class KinamixPostInputApply:
+    """Post Input Apply — prepare concept for pre-attention injection.
+
+    Stores concept tokens and strength in conditioning metadata.
+    Must be paired with Kinamix Post Input Patch on the model.
+
+    Fires ONCE after input projection, before any transformer blocks.
+    No compounding across blocks — single injection point.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 0.1, "min": 0.0, "max": 1.0,
+                    "step": 0.01, "round": 0.001,
+                }),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength):
+        import copy
+        result = copy.deepcopy(conditioning)
+        for i, (cond_tensor, metadata) in enumerate(result):
+            metadata["kinamix_pi_concept_tokens"] = embedding["tokens"]
+            metadata["kinamix_pi_strength"] = strength
+            result[i] = (cond_tensor, metadata)
+        return (result,)
+
+
+class KinamixPostInputPatch:
+    """Post Input Model Patch — concept injection before transformer blocks.
+
+    Patches set_model_post_input_patch which fires ONCE after initial
+    input projection on Flux/Qwen-Image MMDiT architectures.
+
+    Adds concept mean direction as a scaled residual to all image tokens
+    in the projected embedding space, before any attention computation.
+    Single injection — no compounding across blocks.
+
+    Requires conditioning prepared by Kinamix Post Input Apply.
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("MODEL",)
+    RETURN_NAMES = ("model",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "conditioning": ("CONDITIONING",),
+            }
+        }
+
+    def execute(self, model, conditioning):
+        from .scaling import make_post_input_patch
+
+        _, metadata = conditioning[0]
+        concept_tokens = metadata.get("kinamix_pi_concept_tokens")
+        strength = metadata.get("kinamix_pi_strength", 0.0)
+
+        if concept_tokens is None:
+            print("[Kinamix Post Input] Warning: no concept tokens found. "
+                  "Use Kinamix Post Input Apply first.")
+            return (model,)
+
+        print(f"[Kinamix Post Input] Patching post_input: strength={strength:.3f}")
+
+        patched = model.clone()
+        patch_fn = make_post_input_patch(concept_tokens, strength)
+        patched.set_model_post_input_patch(patch_fn)
+
+        return (patched,)
+
+
 class KinamixActivationSteeringApply:
     """Activation Steering Apply — prepare concept for residual injection.
 

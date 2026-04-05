@@ -519,6 +519,64 @@ def make_double_block_patch(concept_tokens, strength: float, block_start: float 
     return patch
 
 
+def make_post_input_patch(concept_tokens, strength: float):
+    """Create a post_input patch that injects concept direction after input projection.
+
+    Fires ONCE before any transformer blocks. Adds concept mean direction
+    as a scaled residual to every image token in the projected space.
+    No compounding — single injection point.
+
+    Args:
+        concept_tokens: Concept embedding tokens, shape [num_concept, D]
+        strength: Injection strength (0.0 = none, 1.0 = full residual)
+
+    Returns:
+        Callable(h, extra_args) → h
+        where h is a dict {"img": tensor, "txt": tensor, "img_ids": ..., "txt_ids": ...}
+    """
+    import torch.nn.functional as F
+
+    concept_mean = concept_tokens.mean(dim=0)
+    concept_dir = F.normalize(concept_mean.unsqueeze(0), dim=-1)  # [1, D]
+
+    fired = [False]
+
+    def patch(h, extra_args):
+        if strength < 1e-6:
+            return h
+
+        img = h["img"]
+
+        if not fired[0]:
+            fired[0] = True
+            print(f"[Kinamix Post Input] PATCH FIRED: img={list(img.shape)}, "
+                  f"strength={strength:.3f}")
+
+        img_dim = img.shape[-1]
+        concept_d = concept_dir.shape[-1]
+
+        if img_dim == concept_d:
+            c_dir = concept_dir.to(device=img.device, dtype=img.dtype)
+        elif img_dim < concept_d:
+            c_dir = F.normalize(concept_dir[:, :img_dim], dim=-1).to(
+                device=img.device, dtype=img.dtype
+            )
+        else:
+            padded = torch.zeros(1, img_dim, device=img.device, dtype=img.dtype)
+            padded[:, :concept_d] = concept_dir.to(device=img.device, dtype=img.dtype)
+            c_dir = F.normalize(padded, dim=-1)
+
+        img_norms = img.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+        mean_norm = img_norms.mean()
+
+        residual = strength * c_dir * mean_norm
+        h["img"] = img + residual
+
+        return h
+
+    return patch
+
+
 def make_activation_steering_patch(concept_tokens, strength: float):
     """Create an attn1 output patch that adds concept residual via proximity.
 
