@@ -596,9 +596,60 @@ Comprehensive audit of ComfyUI model patch points for Qwen-Image/Flux:
 | `set_model_attn2_replace` | Never fires | Yes (Exp 5) | No-op |
 | `set_model_output_block_patch` | **UNet-only** | Investigated | Dead end — does not exist for MMDiT |
 | `set_model_input_block_patch` | **UNet-only** | Investigated | Dead end — no input blocks in MMDiT |
-| **`set_model_patch("double_block")`** | **Fires** | **Exp 29** | **Awaiting test** — fires after each transformer block, receives img+txt tensors |
-| `set_model_patch("post_input")` | Fires | Not tested | Fires once after initial projection |
+| **`set_model_patch_replace("dit", "double_block", i)`** | **Fires** | **Exp 29** | **Works** — per-block hidden state injection, see below |
+| `set_model_post_input_patch` | **Fires** | **Exp 30** | Fires once but compounds through network, see below |
 | `set_model_unet_function_wrapper` | Fires | Not tested | Wraps entire forward pass |
+
+### Exp 29: Double Block Patch — WORKS (2026-04-05)
+
+| Field | Detail |
+|---|---|
+| **Result** | **WORKS** — patch fires on all 19 transformer blocks. Visible concept injection at strength 0.05–0.10. |
+| **Critical fix** | `set_model_patch("double_block")` stores in `patches["double_block"]` but MMDiT reads from `patches_replace["dit"][("double_block", i)]`. Must use `set_model_patch_replace(patch_fn, "dit", "double_block", i)` — args are `(patch, name, block_name, number)` where `name="dit"`. |
+| **Patch signature** | `patch(args_dict, extra_args_dict) → output_dict` where `args_dict = {"img": x, "txt": context, "vec": c_mod, "transformer_options": ...}` and `extra_args_dict = {"original_block": block_wrap}`. Must call `extra_args["original_block"](args)` first, then modify output. |
+| **Findings** | Strength 0.05–0.10 produces visible style transfer. 0.25 degrades signal. 0.50 destroys image (blown out pink/red). Per-block strength = `strength / num_active_blocks` prevents compounding. |
+| **Limitation** | Hard to separate db effect from conditioning signal. At Qwen str=0.25 + db=0.10, results look similar to Qwen str=0.25 alone — the conditioning already carries significant concept. The db appears to amplify existing signal rather than provide independent control. |
+| **Status** | Working but experimental. Needs more investigation to understand independent contribution. |
+
+### Exp 30: Post Input Patch — WORKS but impractical (2026-04-05)
+
+| Field | Detail |
+|---|---|
+| **Result** | **Fires** but degrades fast. Single injection before attention compounds through all 19 blocks. |
+| **Critical fix** | `post_input` patches take a single dict arg: `patch({"img": tensor, "txt": tensor, "img_ids": ..., "txt_ids": ..., "transformer_options": ...}) → dict`. No `extra_args`. |
+| **Findings** | pi=0.10 looks similar to baseline. pi=0.20 shifts palette to heavy blue/purple, text artifacts appear, sunflowers disappear. pi=0.30 washes out entirely. |
+| **Why it fails** | Modifies hidden states *before* any attention. The concept residual gets amplified through all 19 transformer blocks. Conceptually single injection but functionally compounds through the network. Less controllable than double_block because you can't target specific blocks. |
+| **Status** | Not recommended. Too crude for production use. |
+
+### Experiment Summary — Intervention Point Comparison (2026-04-05)
+
+Full testing session comparing all available concept injection strategies on Qwen-Image MMDiT:
+
+**Production-ready:**
+
+| Strategy | Mechanism | Sweet spot | Prompt preservation | Notes |
+|---|---|---|---|---|
+| **Noise corruption (strength)** | Noise-corrupt concept tokens in conditioning | 0.25–1.0 | Excellent | Baseline, smooth ramp |
+| **Proximity tinting (concept_tint)** | Tint text tokens toward concept direction based on cosine proximity | 0.3–0.98 | Excellent up to ~1.0 | Pushed phase boundary from 0.55→1.0. Best style transfer at 0.9–0.98 |
+| **Strength + tint combined** | Independent, composable controls | tint=0.6–0.9 × str=0.25–0.8 | Excellent | Two orthogonal knobs |
+
+**Experimental / limited:**
+
+| Strategy | Mechanism | Sweet spot | Issue |
+|---|---|---|---|
+| **Double block patch** | Concept residual into img hidden states at each transformer block | 0.05–0.10 | Works but hard to separate from conditioning signal |
+| **Post input patch** | Single concept residual before attention | ~0.10 only | Compounds through network, degrades fast |
+| **Activation steering (attn1_output)** | Concept residual on attn1 output | N/A | No-op on MMDiT — never fires |
+| **Scale (removed)** | Magnitude multiplier on concept tokens | N/A | Removed — superseded by tint |
+| **Token repeat (removed)** | Repeat concept tokens to match prompt length | N/A | Removed — superseded by prompt_adapt |
+
+**Key finding — Phase boundary ablation:**
+
+Without proximity tinting, concept_tint hits a sharp phase boundary at ~0.55 where the scene collapses entirely (basin boundary). With proximity tinting, the boundary extends to ~1.0 — full concept aesthetic with all prompt elements preserved. The boundary is:
+- **Sharp** (not gradual) — consistent with a basin boundary in conditioning space
+- **Seed-stable** — both seeds tested cross at the same tint value
+- **Prompt-length dependent** — short prompts cross sooner (fewer text tokens pulling back toward text basin)
+- **Pushed by proximity tinting** — from ~0.55 to ~1.0, a massive improvement in usable range
 
 ---
 
