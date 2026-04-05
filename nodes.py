@@ -383,8 +383,8 @@ class KinamixApplyEmbeddingQwen:
                     "step": 0.5, "round": 0.01,
                 }),
                 "concept_tint": ("FLOAT", {
-                    "default": 0.0, "min": 0.0, "max": 1.0,
-                    "step": 0.05, "round": 0.01,
+                    "default": 0.0, "min": 0.0, "max": 5.0,
+                    "step": 0.1, "round": 0.01,
                 }),
             }
         }
