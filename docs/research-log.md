@@ -321,6 +321,29 @@ for each text_token:
 
 **Risk:** DSCI embeddings were trained as appended tokens, not as a direction to rotate into. The learned concept representation may not transfer to a "tinting" application. Text coherence may degrade if tokens are over-rotated.
 
+**Result:** Has a real effect — visually distinct from baseline. But brings in "weight decay zero concepts" rather than actual style. The concept MEAN direction averages out the distinctive per-token features (color grading, film grain, etc.) into a generic concept signal. Artistically interesting but not the intended concept transfer.
+
+**Key insight:** Mean-based tinting loses per-token specificity. The 4-5 concept tokens each encode different aspects. Averaging them destroys this structure. Need per-token proximity-based tinting instead.
+
+### Strategy A-2: Proximity Tinting (Exp 19b)
+
+**Hypothesis:** Instead of tinting all text tokens with the concept MEAN, tint each text token with its nearest concept token based on cosine similarity. Text tokens that are already angularly close to a concept token get tinted with THAT specific concept token. Distant text tokens are left untouched.
+
+**Method:**
+```
+for each text_token:
+    sims = cosine_similarity(text_token, each concept_token)  # [num_concept]
+    nearest_idx = argmax(sims)
+    nearest_sim = sims[nearest_idx]
+    gate = max(0, (nearest_sim - threshold) / temperature)  # proximity gate
+    tinted = text_token + gate * tint_strength * concept_tokens[nearest_idx] * text_token.norm()
+    tinted = tinted * (text_token.norm() / tinted.norm())
+```
+
+**Why it should improve over A:** Each concept token influences only its angular neighborhood. "golden hour warm light" text tokens that are close to the color-grading concept token get tinted with color grading specifically, not with the average. "woman standing" tokens that are far from all concept tokens stay untouched. Preserves text coherence while injecting concept features where they're contextually relevant.
+
+**Connection to Corridor KV (Exp 14):** Same proximity-gating principle but applied to text tokens in conditioning space rather than to concept K/V in attention. The "corridor" is the angular neighborhood around each concept token.
+
 ### Strategy B: Attention Bias Injection (Exp 20)
 
 **Hypothesis:** Add a constant bias to attention logits for concept token positions before softmax. Directly boosts concept attention weight independent of token count or magnitude.

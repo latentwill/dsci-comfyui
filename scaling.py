@@ -119,32 +119,61 @@ _REF_TEXT_LEN = 15
 
 
 def _apply_concept_tint(cond_tensor, concept_tokens, tint_strength):
-    """Rotate text token directions toward concept mean direction.
+    """Proximity-based concept tinting: tint each text token with its nearest
+    concept token based on cosine similarity.
 
-    Instead of appending concept tokens (which compete in softmax),
-    this modifies EVERY text token to carry concept information.
-    Longer prompts = more concept carriers. Bypasses softmax competition.
+    Text tokens angularly close to a concept token get tinted with THAT
+    specific concept token. Distant text tokens are left untouched.
+    Preserves per-concept-token specificity (color grading, film grain, etc.)
+    unlike mean-based tinting which averages out distinctive features.
 
     Preserves token magnitude — only rotates direction.
     """
-    # Compute concept mean direction
-    concept_mean = concept_tokens.mean(dim=0, keepdim=True)  # [1, D]
-    concept_dir = torch.nn.functional.normalize(concept_mean, dim=-1)  # [1, D]
+    import torch.nn.functional as F
 
-    # Expand for batch: [B, 1, D]
-    concept_dir = concept_dir.unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+    # concept_tokens: [num_concept, D]
+    # cond_tensor: [B, seq_len, D]
+    num_concept = concept_tokens.shape[0]
 
-    # Original magnitudes
-    orig_norms = cond_tensor.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+    # Normalize concept tokens for cosine similarity
+    concept_normed = F.normalize(concept_tokens, dim=-1)  # [num_concept, D]
 
-    # Add concept direction scaled by tint_strength and token magnitude
-    tinted = cond_tensor + tint_strength * concept_dir * orig_norms
+    result = cond_tensor.clone()
 
-    # Restore original magnitudes (only direction changed)
-    tinted_norms = tinted.norm(dim=-1, keepdim=True).clamp(min=1e-8)
-    tinted = tinted * (orig_norms / tinted_norms)
+    for b in range(cond_tensor.shape[0]):
+        text_tokens = cond_tensor[b]  # [seq_len, D]
+        text_normed = F.normalize(text_tokens, dim=-1)  # [seq_len, D]
 
-    return tinted
+        # Cosine similarity: each text token vs each concept token
+        # [seq_len, num_concept]
+        sims = text_normed @ concept_normed.T
+
+        # For each text token, find nearest concept token
+        max_sims, nearest_idx = sims.max(dim=-1)  # [seq_len], [seq_len]
+
+        # Proximity gate: only tint tokens with positive similarity
+        # Sigmoid gate centered at sim=0.1 with temperature=0.1
+        # Tokens with sim>0.2 get strong tinting, sim<0 get none
+        gates = torch.sigmoid((max_sims - 0.1) / 0.1)  # [seq_len]
+
+        # Gather the nearest concept token for each text token
+        nearest_concepts = concept_tokens[nearest_idx]  # [seq_len, D]
+        nearest_normed = F.normalize(nearest_concepts, dim=-1)  # [seq_len, D]
+
+        # Original magnitudes
+        orig_norms = text_tokens.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+
+        # Tint: add nearest concept direction, gated by proximity
+        gate_scale = (gates * tint_strength).unsqueeze(-1)  # [seq_len, 1]
+        tinted = text_tokens + gate_scale * nearest_normed * orig_norms
+
+        # Restore original magnitudes (direction-only change)
+        tinted_norms = tinted.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+        tinted = tinted * (orig_norms / tinted_norms)
+
+        result[b] = tinted
+
+    return result
 
 
 def apply_noise_corrupt(
