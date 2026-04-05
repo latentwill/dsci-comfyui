@@ -10,7 +10,9 @@ V-Only (model patch):
   - KinamixVOnlyApply + KinamixVOnlyPatch: K-zero + V-scale on attn2
 
 V2 Strength Strategies:
-  - KinamixNoiseCorrupt: Text-mean interpolation for smooth concept strength
+  - KinamixNoiseCorrupt: Noise corruption for smooth concept strength
+  - KinamixOutputDFG: Multi-conditioning output-level blend (perfectly linear)
+  - KinamixOutputDFGCorrupt: Output DFG + noise corruption (double suppression)
   - KinamixGatedAttn1Apply + KinamixGatedAttn1Patch: K-scaling on attn1 (MMDiT)
 """
 
@@ -460,42 +462,6 @@ class KinamixGatedAttn1Patch:
         return (patched,)
 
 
-class KinamixDualKVApply:
-    """Dual KV Apply — prepare concept embedding for MMDiT dual KV gating.
-
-    Appends concept tokens at full strength and stores Dual KV parameters
-    in conditioning metadata. Must be paired with Kinamix Dual KV Patch
-    on the model pathway for the strength to take effect.
-
-    Dual KV scales BOTH K and V, providing double suppression:
-    at strength=0, K=0 and V=0 guarantee zero concept contribution.
-    """
-
-    CATEGORY = "Kinamix/Embeddings"
-    FUNCTION = "execute"
-    RETURN_TYPES = ("CONDITIONING",)
-    RETURN_NAMES = ("conditioning",)
-
-    @classmethod
-    def INPUT_TYPES(s):
-        return {
-            "required": {
-                "conditioning": ("CONDITIONING",),
-                "embedding": ("KINAMIX_EMBEDDING",),
-                "strength": ("FLOAT", {
-                    "default": 0.5,
-                    "min": 0.0,
-                    "max": 1.0,
-                    "step": 0.05,
-                    "round": 0.01,
-                }),
-            }
-        }
-
-    def execute(self, conditioning, embedding, strength):
-        from .scaling import prepare_dual_kv
-        return (prepare_dual_kv(conditioning, embedding, strength),)
-
 
 class KinamixOutputDFG:
     """Output DFG — perfectly linear concept strength via multi-conditioning.
@@ -541,6 +507,54 @@ class KinamixOutputDFG:
     def execute(self, conditioning, embedding, strength):
         from .scaling import apply_output_dfg
         return (apply_output_dfg(conditioning, embedding, strength),)
+
+
+class KinamixOutputDFGCorrupt:
+    """Output DFG + Noise Corruption — double suppression for clean low-end.
+
+    Combines Output DFG multi-conditioning with noise corruption of concept
+    tokens. A single strength slider drives both the corruption amount and
+    the output blend weight:
+
+        Entry A: text + noise_corrupt(concept, s), weight = s
+        Entry B: text only,                         weight = 1-s
+
+    At low strength, corrupted tokens produce weak signal AND have low blend
+    weight — eliminating the colorful noise bleed that standalone noise
+    corruption suffers from.
+
+    strength=0.0 → pure text (baseline)
+    strength=0.5 → moderate concept with double suppression
+    strength=1.0 → full concept (no corruption, full blend weight)
+
+    Cost: ~50% more compute (two model passes per denoising step).
+    """
+
+    CATEGORY = "Kinamix/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("CONDITIONING",)
+    RETURN_NAMES = ("conditioning",)
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "conditioning": ("CONDITIONING",),
+                "embedding": ("KINAMIX_EMBEDDING",),
+                "strength": ("FLOAT", {
+                    "default": 0.5,
+                    "min": 0.0,
+                    "max": 1.0,
+                    "step": 0.05,
+                    "round": 0.01,
+                }),
+                "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
+            }
+        }
+
+    def execute(self, conditioning, embedding, strength, seed):
+        from .scaling import apply_output_dfg_corrupt
+        return (apply_output_dfg_corrupt(conditioning, embedding, strength, seed),)
 
 
 class KinamixCorridorKVApply:
@@ -629,51 +643,5 @@ class KinamixCorridorKVPatch:
 
         return (patched,)
 
-
-class KinamixDualKVPatch:
-    """Dual KV Model Patch — MMDiT-compatible concept attention gating.
-
-    Patches attn1 (joint attention) to scale BOTH concept K and V vectors
-    by strength. Handles both 3D and 4D tensors for MMDiT compatibility.
-    Requires conditioning prepared by Kinamix Dual KV Apply.
-
-    At strength=0: K=0 AND V=0 → guaranteed zero concept contribution.
-    At strength=1: unchanged → full concept influence.
-    """
-
-    CATEGORY = "Kinamix/Embeddings"
-    FUNCTION = "execute"
-    RETURN_TYPES = ("MODEL",)
-    RETURN_NAMES = ("model",)
-
-    @classmethod
-    def INPUT_TYPES(s):
-        return {
-            "required": {
-                "model": ("MODEL",),
-                "conditioning": ("CONDITIONING",),
-            }
-        }
-
-    def execute(self, model, conditioning):
-        from .scaling import make_dual_kv_attn1_patch
-
-        _, metadata = conditioning[0]
-        num_concept = metadata.get("kinamix_num_concept", 0)
-        strength = metadata.get("kinamix_dual_kv_strength", 1.0)
-
-        if num_concept == 0:
-            print("[Kinamix Dual KV] Warning: no concept tokens found. "
-                  "Use Kinamix Dual KV Apply first.")
-            return (model,)
-
-        print(f"[Kinamix Dual KV] Patching attn1: {num_concept} concept tokens, "
-              f"strength={strength:.3f}")
-
-        patched = model.clone()
-        patch_fn = make_dual_kv_attn1_patch(num_concept, strength)
-        patched.set_model_attn1_patch(patch_fn)
-
-        return (patched,)
 
 

@@ -2,8 +2,8 @@
 
 **Project:** kinamix-embeddings-comfyui
 **Started:** 2026-04-03
-**Last Updated:** 2026-04-04
-**Status:** Active — Hybrid v6 awaiting test, V3 attention-level strategies implemented (Exp 12-14) awaiting test
+**Last Updated:** 2026-04-05
+**Status:** Active — Output DFG (Exp 13) shows promise, Output DFG + Noise Corruption (Exp 15) awaiting test. Dual KV (Exp 12) and Corridor KV (Exp 14) failed and removed/deprecated.
 
 ---
 
@@ -198,7 +198,7 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Iteration 5 test** | **FAILED — binary**, same as DFG Experiment 1. Barely any change from 0 to ~90%, then sudden full embedding lock-on. Softmax treats text-like tokens as text regardless of angular deviation. The ~6-30° rotation is not enough — softmax has very sharp angular discrimination for concept vs text. |
 | **Key insight** | Two approaches, opposite failure modes. Noise = genuine gradient but low-end interference. Text-mean = clean baseline but no gradient. Need BOTH: text-mean for clean endpoints, noise for mid-range novelty. |
 | **Iteration 6: Hybrid text-mean + noise bump** | `base = (1-s)*text_mean + s*concept` (direction), `noise_bump = 4*s*(1-s)*noise` (peaks at s=0.5, vanishes at endpoints). `token = base + noise_bump`. At s=0: text-mean, no noise → baseline. At s=0.5: half concept + max noise → novel, attracts softmax. At s=1.0: pure concept, no noise → clean. |
-| **Status** | **Awaiting test** of hybrid approach. If this also fails, conditioning-space approaches are exhausted and next strategies must intervene at or after the attention computation. |
+| **Iteration 6 test** | **FAILED** — same binary behavior as text-mean alone. The noise bump wasn't enough to break softmax lock-on at mid-range. Conditioning-space-only approaches exhausted for smooth gradation. |
 
 ### Experiment 12: Dual KV Scaling on attn1 (2026-04-04)
 
@@ -210,8 +210,8 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Mechanism** | Concept contribution ≈ s × f(s) where f(s) is softmax response. At s=0, both K=0 and V=0 guarantee exactly zero concept contribution — unlike K-only (Exp 11) which left ~13% residual via uniform attention on full-strength V vectors. |
 | **Expected curve** | s² compression at low end (0-0.25 may compress to near-baseline). Linear response near s=1. |
 | **Risk** | Low-end compression. Potential fix: power curve `effective = s^(1/curve)` to expand low end. |
-| **Status** | **AWAITING TEST** |
-| **Nodes** | Kinamix Dual KV Apply + Kinamix Dual KV Patch |
+| **Status** | **FAILED — removed from codebase** |
+| **Notes** | Never produced meaningful strength differentiation in testing. Removed along with nodes and scaling functions. |
 
 ### Experiment 13: Output DFG via Multi-Conditioning (2026-04-04)
 
@@ -236,25 +236,40 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Mechanism** | Most distinctive tokens (color grading, film grain) activate first; generic tokens (scene composition) only at high strength. Gate = sigmoid((dist_normalized - (1-s)) / temperature) × s. Creates natural feature priority ordering. |
 | **Parameters** | temperature=0.15 (sigmoid sharpness), strength controls corridor width |
 | **Risk** | With only 5 tokens, threshold computation is coarse. Most distinctive ≠ most perceptually important (depends on DSCI training distribution). |
+| **Status** | **FAILED — never produced meaningful strength differentiation** |
+| **Nodes** | Kinamix Corridor KV Apply + Kinamix Corridor KV Patch (kept in codebase for reference) |
+
+### Experiment 15: Output DFG + Noise Corruption (2026-04-05)
+
+| | |
+|---|---|
+| **Date** | 2026-04-05 |
+| **Method** | Combine Output DFG multi-conditioning with noise corruption of concept tokens. Single strength slider drives both corruption amount and output blend weight. |
+| **Where** | Conditioning manipulation (no model patch) |
+| **Mechanism** | Entry A: text + noise_corrupt(concept, s), weight = s. Entry B: text only, weight = 1-s. Double suppression: at low s, corrupted tokens produce weak signal AND have low blend weight. |
+| **Why** | Standalone noise corruption (Exp 8) has colorful bleed at low-mid strength — noise tokens at visible magnitude create random color artifacts. Pure Output DFG (Exp 13) linearly crossfades two binary outputs. Combining them: noise corruption degrades the angular signature within Entry A, while Output DFG blend weight suppresses Entry A's contribution at low strength. Even if corrupted tokens produce colorful artifacts in Entry A's model pass, the low blend weight (e.g., 10% at s=0.1) suppresses them against 90% pure text. |
+| **No power curve or noise floor** | Unlike standalone noise corruption, no band-aids needed — the Output DFG blend weight handles low-end suppression naturally. |
+| **Cost** | ~50% compute increase (3 model passes per step vs 2) |
 | **Status** | **AWAITING TEST** |
-| **Nodes** | Kinamix Corridor KV Apply + Kinamix Corridor KV Patch |
+| **Node** | Kinamix Output DFG Corrupt |
 
 ---
 
-## V2 Strategy Summary (2026-04-04)
+## V2 Strategy Summary (2026-04-05)
 
 | Strategy | Status | Result | Notes |
 |---|---|---|---|
-| **Noise Corruption (Hybrid v6)** | **Testing** | Text-mean + noise bump | Awaiting test — clean endpoints + mid-range novelty |
-| ~~Noise (Gaussian only)~~ | Superseded | Sweet spot at ~0.42 but low-end colorful interference | Noise tokens act as "random concepts" |
+| **Output DFG + Noise Corruption** | **Awaiting test** | Double suppression: corruption + blend weight | Exp 15 — combines best of Exp 8 + Exp 13 |
+| **Output DFG** | **Testing** | Multi-conditioning output-level blend | Exp 13 — shows promise, perfectly linear |
+| **Noise Corruption (v4)** | **Testing** | Sweet spot at ~0.42 but low-end colorful interference | Exp 8 — genuine gradient but colorful bleed |
+| ~~Noise Corruption (Hybrid v6)~~ | Failed | Text-mean + noise bump — binary | Same softmax lock-on as text-mean alone |
+| ~~Dual KV Scaling~~ | Removed | K+V scaling on attn1 | Exp 12 — no meaningful strength differentiation |
+| ~~Corridor-Gated KV~~ | Failed | Per-token distinctiveness + KV gating | Exp 14 — no meaningful strength differentiation |
 | ~~Text-mean only~~ | Failed | Binary (softmax ignores text-like tokens) | Same problem as DFG linear interpolation |
 | ~~Timestep Schedule~~ | Removed | Mid-denoise discontinuity | Binary on/off per step creates incoherence |
 | ~~Concept CFG~~ | Removed | Fundamentally broken | Can't separate text/concept guidance in CFG callback |
 | ~~Gated attn1 (K-only)~~ | Failed | Binary (exp(0)/Z baseline) | K-scaling alone can't eliminate attention |
 | ~~Latent Blend~~ | Removed | Pixel crossfade, not useful | Deleted from codebase |
-| **Dual KV Scaling** | **Awaiting test** | K+V scaling on attn1 | Exp 12 — addresses K-only gap noted in Exp 11 |
-| **Corridor-Gated KV** | **Awaiting test** | Per-token distinctiveness + KV gating | Exp 14 — novel: glamin corridor geometry |
-| **Output DFG** | **Awaiting test** | Multi-conditioning output-level blend | Exp 13 — different from failed Exp 9 (uses calc_cond_batch, not cfg_function) |
 
 ---
 
