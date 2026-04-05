@@ -182,8 +182,7 @@ def apply_noise_corrupt(
     strength: float,
     seed: int = 42,
     curve: float = 1.25,
-    token_repeat: bool = False,
-    scale: float = 1.0,
+    prompt_adapt: bool = False,
     concept_tint: float = 0.0,
 ) -> list:
     """Apply concept embedding with noise corruption for smooth strength control.
@@ -193,16 +192,14 @@ def apply_noise_corrupt(
       strength=1.0 → original concept direction (full concept).
       strength=0.0 → no concept tokens (baseline).
 
-    token_repeat: When True, duplicates concept tokens proportional to prompt
-      length so concept maintains ~25% attention share regardless of text length.
-      At reference length (~15 text tokens, ~5 concept) no repetition occurs.
-      At 100 text tokens, concept tokens are repeated ~7x (5→35 tokens, ~26% share).
-      Each repeated token gets independent noise corruption.
+    prompt_adapt: When True, automatically applies proximity tinting scaled
+      by prompt length. Short prompts (<=15 text tokens) get no tinting.
+      Long prompts get increasing tint to compensate for attention dilution.
+      Auto tint = (text_len / ref_len - 1) * 0.5, capped at 3.0.
 
-    scale (0-10): Magnitude multiplier on concept tokens after corruption.
-      At 1.0, no effect on short prompts (softmax saturated). On long prompts
-      where concept is drowning, scale>1 may boost concept through exponential
-      amplification inside softmax: exp(scale * q·k / √d).
+    concept_tint (0-5): Manual proximity tinting override. Overrides
+      prompt_adapt when > 0. Each text token is tinted by its nearest
+      concept token based on cosine similarity. Advanced control.
 
     Three mechanisms work together:
     1. Power curve: `effective = strength^curve` maps slider to useful range.
@@ -237,27 +234,23 @@ def apply_noise_corrupt(
     num_concept = embedding["tokens"].shape[0]
 
     for i, (cond_tensor, metadata) in enumerate(result):
-        # Concept tinting: rotate text token directions toward concept mean.
-        # Applied BEFORE concept tokens are appended — modifies the text tokens
-        # so they carry concept information through the entire sequence.
-        if concept_tint > 0:
-            concept_tokens = embedding["tokens"].to(
+        # Proximity tinting: tint text tokens with nearest concept token.
+        # Auto-scaled by prompt length (prompt_adapt) or manual (concept_tint).
+        tint = concept_tint
+        if tint <= 0 and prompt_adapt:
+            text_len = cond_tensor.shape[1]
+            ratio = text_len / _REF_TEXT_LEN
+            if ratio > 1.0:
+                tint = min(3.0, (ratio - 1.0) * 0.5)
+
+        if tint > 0:
+            concept_tokens_raw = embedding["tokens"].to(
                 dtype=cond_tensor.dtype, device=cond_tensor.device
             )
-            cond_tensor = _apply_concept_tint(cond_tensor, concept_tokens, concept_tint)
+            cond_tensor = _apply_concept_tint(cond_tensor, concept_tokens_raw, tint)
 
         tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
         tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
-
-        # Token repetition: duplicate concept tokens to maintain attention share
-        # against longer prompts. Targets the training-regime ratio (~5 concept
-        # per ~15 text). Each repeated token gets independent noise.
-        repeats = 1
-        if token_repeat:
-            text_len = cond_tensor.shape[1]
-            if text_len > _REF_TEXT_LEN:
-                repeats = max(1, round(text_len / _REF_TEXT_LEN))
-                tokens = tokens.repeat(1, repeats, 1)
 
         gen = torch.Generator(device=tokens.device)
         gen.manual_seed(seed)
@@ -272,15 +265,10 @@ def apply_noise_corrupt(
         # are invisible to softmax (small q·k → uniform attention → no effect).
         # Without this, noise tokens at full norm act as "random concepts."
         corrupted = corrupted * effective
-        # Scale: magnitude multiplier. No-op on short prompts (softmax saturated).
-        # On long prompts, may help concept compete via exp() amplification.
-        if scale != 1.0:
-            corrupted = corrupted * scale
 
         combined = torch.cat([cond_tensor, corrupted], dim=1)
 
-        num_added = num_concept * repeats
-        _extend_masks(metadata, num_added, cond_tensor.device, cond_tensor.dtype)
+        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
         result[i] = (combined, metadata)
 
     return result
