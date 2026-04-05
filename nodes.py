@@ -382,12 +382,16 @@ class KinamixApplyEmbeddingQwen:
                     "default": 1.0, "min": 0.0, "max": 10.0,
                     "step": 0.5, "round": 0.01,
                 }),
+                "concept_tint": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 1.0,
+                    "step": 0.05, "round": 0.01,
+                }),
             }
         }
 
-    def execute(self, conditioning, embedding, strength, seed, curve=1.25, token_repeat=False, scale=1.0):
+    def execute(self, conditioning, embedding, strength, seed, curve=1.25, token_repeat=False, scale=1.0, concept_tint=0.0):
         from .scaling import apply_noise_corrupt
-        result = apply_noise_corrupt(conditioning, embedding, strength, seed, curve, token_repeat=token_repeat, scale=scale)
+        result = apply_noise_corrupt(conditioning, embedding, strength, seed, curve, token_repeat=token_repeat, scale=scale, concept_tint=concept_tint)
         return (result,)
 
 

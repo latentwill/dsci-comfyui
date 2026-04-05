@@ -268,6 +268,84 @@ This is a competition — tokens compete for attention mass based on angular sim
 | **Key insight** | The only mechanism that produces smooth gradation is **directional corruption** (noise blending). ALL magnitude-only operations are fundamentally binary due to softmax saturation: DFG interpolation (Exp 1), SLERP (Exp 2), Orthogonal (Exp 3), and now scale (Exp 16). |
 | **Decision** | REMOVED `scale` parameter from Apply Embedding Qwen node and `apply_noise_corrupt`. |
 
+### Experiment 17: Token Repetition for Long Prompts (2026-04-05)
+
+| | |
+|---|---|
+| **Date** | 2026-04-05 |
+| **Method** | Duplicate concept tokens proportional to text length: `repeats = round(text_len / 15)`. At 100 text tokens: 5 concept → 35 tokens (~26% share, back in training regime). Each repeated token gets independent noise corruption. |
+| **Where** | Conditioning space — token duplication before noise corruption |
+| **Result** | **PARTIAL — concept style returns but quality degrades** |
+| **Evidence** | Embedding effect clearly visible again with long prompts. But repeated tokens cause loss of detail and artistic coherence — "field of flowers becomes yellow texture." Concept influence present but aesthetically unacceptable at high repeat counts (7x). |
+| **Why it degrades** | 35 identical-direction tokens at the end of the sequence create a block that overwhelms the compositional information. The model sees "concept concept concept..." repeated, which collapses fine detail into flat texture. The concept influence is restored but at the cost of the nuanced text information. |
+| **Decision** | KEEP as experimental option (`token_repeat`). Confirms the problem IS attention share (not direction), but brute-force repetition is too coarse. |
+
+### Experiment 18: Scale on Long Prompts (2026-04-05)
+
+| | |
+|---|---|
+| **Date** | 2026-04-05 |
+| **Method** | Re-test scale parameter specifically with long prompts (100+ text tokens) at higher values (scale=3-5). Theory: in the drowning regime (~5% concept attention), exp() amplification might overcome the large denominator. |
+| **Where** | Conditioning space — `corrupted *= scale` after noise corruption |
+| **Result** | **FAILED — still no visible effect even on long prompts** |
+| **Evidence** | scale=1 vs scale=3-5 with sunflower prompt — identical images. |
+| **Why** | Even in the drowning regime, the concept's directional advantage already maximizes its per-token attention weight. The problem isn't per-token weight — it's token COUNT. 5 tokens each getting their maximum attention weight still sums to ~5% total share against 100 text tokens. Scale amplifies per-token weight, but the aggregate attention mass remains proportional to count. |
+| **Key insight** | Long-prompt drowning is a COUNT problem, not a WEIGHT problem. The only solutions that work must either increase concept count (repetition) or spread concept into existing tokens (tinting). |
+| **Decision** | REMOVE scale again. Confirmed dead for ALL prompt lengths. |
+
+---
+
+## V3 Long-Prompt Compensation Strategies (2026-04-05)
+
+### The Problem
+
+Concept tokens (4-5 tokens) lose softmax attention share against long prompts (100+ text tokens). Strength control works perfectly for short prompts (~15 text tokens, 25% concept share). Long prompts drop concept to ~5% share — embedding has no visible effect.
+
+**Root cause:** Token COUNT, not direction or magnitude. 5 tokens can't win against 100 regardless of how loud or directionally distinct they are.
+
+**Constraint:** Noise corruption curve (strength, curve, noise floor) is locked in and must not be modified. Any long-prompt solution must work ON TOP of the existing strength mechanism.
+
+### Strategy A: Concept Tinting (Exp 19)
+
+**Hypothesis:** Instead of appending concept tokens and competing in softmax, rotate every text token's direction slightly toward the concept. Each text token becomes a concept carrier. Longer prompts = MORE carriers, not fewer. The count problem inverts.
+
+**Method:**
+```
+concept_dir = normalize(mean(concept_tokens))
+for each text_token:
+    tinted = text_token + tint_strength * concept_dir * text_token.norm()
+    tinted = tinted * (text_token.norm() / tinted.norm())  # preserve magnitude
+```
+
+**Why it might work:** Bypasses softmax competition entirely — concept information lives IN the text tokens, not alongside them. Direction rotation is the only mechanism proven to affect attention (Exp 8). At low tint_strength, text information is preserved; at high tint_strength, all tokens point toward concept.
+
+**Risk:** DSCI embeddings were trained as appended tokens, not as a direction to rotate into. The learned concept representation may not transfer to a "tinting" application. Text coherence may degrade if tokens are over-rotated.
+
+### Strategy B: Attention Bias Injection (Exp 20)
+
+**Hypothesis:** Add a constant bias to attention logits for concept token positions before softmax. Directly boosts concept attention weight independent of token count or magnitude.
+
+**Method:** attn1 model patch:
+```
+attn_logits[:, :, :, concept_positions] += bias  # before softmax
+```
+
+**Why it might work:** Proven technique (ALiBi, relative position encodings). Directly controls attention allocation post-dot-product, pre-softmax. The bias is additive inside exp(), so it multiplicatively scales attention weight. A bias of +2.0 roughly 7x concept attention weight per token.
+
+**Risk:** attn1 is joint image+text attention. Boosting concept attention must not disrupt image self-attention. Requires understanding MMDiT's attention tensor shapes. More invasive than conditioning-space methods.
+
+### Strategy C: Adaptive Repeat (Exp 21)
+
+**Hypothesis:** Token repetition capped at 2-3x max. Lower repeat counts may preserve quality while still meaningfully increasing concept attention share.
+
+**Method:** `repeats = min(3, max(1, round(text_len / ref_text_len)))`. At 100 text tokens: 5 → 15 tokens (~13% share vs 5% without). Half the training-regime share, but 2.5x better than no repetition.
+
+**Why it might work:** Token repetition confirmed to restore concept presence (Exp 17). The quality degradation may be proportional to repeat count. 3x is much less disruptive than 7x while still tripling concept mass.
+
+**Risk:** May not be enough — 13% share might still be below the perceptual threshold for concept visibility. Quality degradation may start even at 2x.
+
+---
+
 ### Final Validation: Apply Embedding Qwen — Confirmed Winner (2026-04-05)
 
 | | |

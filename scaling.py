@@ -118,6 +118,35 @@ def make_v_only_attn_patch(num_concept: int, strength: float):
 _REF_TEXT_LEN = 15
 
 
+def _apply_concept_tint(cond_tensor, concept_tokens, tint_strength):
+    """Rotate text token directions toward concept mean direction.
+
+    Instead of appending concept tokens (which compete in softmax),
+    this modifies EVERY text token to carry concept information.
+    Longer prompts = more concept carriers. Bypasses softmax competition.
+
+    Preserves token magnitude — only rotates direction.
+    """
+    # Compute concept mean direction
+    concept_mean = concept_tokens.mean(dim=0, keepdim=True)  # [1, D]
+    concept_dir = torch.nn.functional.normalize(concept_mean, dim=-1)  # [1, D]
+
+    # Expand for batch: [B, 1, D]
+    concept_dir = concept_dir.unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
+
+    # Original magnitudes
+    orig_norms = cond_tensor.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+
+    # Add concept direction scaled by tint_strength and token magnitude
+    tinted = cond_tensor + tint_strength * concept_dir * orig_norms
+
+    # Restore original magnitudes (only direction changed)
+    tinted_norms = tinted.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+    tinted = tinted * (orig_norms / tinted_norms)
+
+    return tinted
+
+
 def apply_noise_corrupt(
     conditioning: list,
     embedding: dict,
@@ -126,6 +155,7 @@ def apply_noise_corrupt(
     curve: float = 1.25,
     token_repeat: bool = False,
     scale: float = 1.0,
+    concept_tint: float = 0.0,
 ) -> list:
     """Apply concept embedding with noise corruption for smooth strength control.
 
@@ -178,6 +208,15 @@ def apply_noise_corrupt(
     num_concept = embedding["tokens"].shape[0]
 
     for i, (cond_tensor, metadata) in enumerate(result):
+        # Concept tinting: rotate text token directions toward concept mean.
+        # Applied BEFORE concept tokens are appended — modifies the text tokens
+        # so they carry concept information through the entire sequence.
+        if concept_tint > 0:
+            concept_tokens = embedding["tokens"].to(
+                dtype=cond_tensor.dtype, device=cond_tensor.device
+            )
+            cond_tensor = _apply_concept_tint(cond_tensor, concept_tokens, concept_tint)
+
         tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
         tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
 
