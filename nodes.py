@@ -669,7 +669,7 @@ class KinamixDoubleBlockPatch:
         # set_model_patch_replace stores in patches_replace["dit"][("double_block", i)]
         for i in range(num_blocks):
             patch_fn = make_double_block_patch(concept_tokens, strength, block_start, block_end, i, num_blocks)
-            patched.set_model_patch_replace(patch_fn, "double_block", "dit", i)
+            patched.set_model_patch_replace(patch_fn, "dit", "double_block", i)
 
         return (patched,)
 
