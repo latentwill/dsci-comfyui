@@ -438,6 +438,10 @@ def make_double_block_patch(concept_tokens, strength: float, block_start: float 
     Calls the original block, then adds concept mean direction as a scaled
     residual to every image token. Bypasses softmax entirely.
 
+    The residual is divided by the number of active blocks so the total
+    injection across the network is bounded by `strength * mean_norm`,
+    not `num_blocks * strength * mean_norm`.
+
     Args:
         concept_tokens: Concept embedding tokens, shape [num_concept, D]
         strength: Injection strength (0.0 = none, 1.0 = full residual)
@@ -459,11 +463,18 @@ def make_double_block_patch(concept_tokens, strength: float, block_start: float 
     block_frac = block_index / max(num_blocks - 1, 1)
     in_range = block_frac >= block_start and block_frac <= block_end
 
+    # Count active blocks in range for normalization
+    active_blocks = sum(
+        1 for i in range(num_blocks)
+        if (i / max(num_blocks - 1, 1)) >= block_start
+        and (i / max(num_blocks - 1, 1)) <= block_end
+    )
+    per_block_strength = strength / max(active_blocks, 1)
+
     call_count = [0]
 
     def patch(args, extra_args):
         """Block replacement patch. Calls original block, then adds concept residual."""
-        # Run the original transformer block first
         out = extra_args["original_block"](args)
 
         if strength < 1e-6 or not in_range:
@@ -475,7 +486,7 @@ def make_double_block_patch(concept_tokens, strength: float, block_start: float 
         if call_count[0] <= 3:
             print(f"[Kinamix Double Block] PATCH FIRED #{call_count[0]}: "
                   f"block={block_index}/{num_blocks}, img={list(img.shape)}, "
-                  f"strength={strength:.3f}")
+                  f"per_block_strength={per_block_strength:.5f}")
         elif call_count[0] == 4:
             print(f"[Kinamix Double Block] (suppressing further logs)")
 
@@ -494,13 +505,13 @@ def make_double_block_patch(concept_tokens, strength: float, block_start: float 
             padded[:, :concept_d] = concept_dir.to(device=img.device, dtype=img.dtype)
             c_dir = F.normalize(padded, dim=-1)
 
-        # Scale residual by token magnitudes so injection is proportional
-        # to the hidden state scale at this layer
-        img_norms = img.norm(dim=-1, keepdim=True).clamp(min=1e-8)  # [B, seq, 1]
+        # Scale residual by mean token norm so injection is proportional
+        # to the hidden state scale at this layer. Divided by active_blocks
+        # so total injection across network is bounded.
+        img_norms = img.norm(dim=-1, keepdim=True).clamp(min=1e-8)
         mean_norm = img_norms.mean()
 
-        # Add concept direction residual to all image tokens
-        residual = strength * c_dir * mean_norm
+        residual = per_block_strength * c_dir * mean_norm
         out["img"] = img + residual
 
         return out
