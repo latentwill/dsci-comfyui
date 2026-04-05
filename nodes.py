@@ -377,13 +377,13 @@ class KinamixApplyEmbeddingQwen:
                     "default": 1.25, "min": 1.0, "max": 5.0,
                     "step": 0.25, "round": 0.01,
                 }),
-                "prompt_compensate": ("BOOLEAN", {"default": False}),
+                "token_repeat": ("BOOLEAN", {"default": False}),
             }
         }
 
-    def execute(self, conditioning, embedding, strength, seed, curve=1.25, prompt_compensate=False):
+    def execute(self, conditioning, embedding, strength, seed, curve=1.25, token_repeat=False):
         from .scaling import apply_noise_corrupt
-        result = apply_noise_corrupt(conditioning, embedding, strength, seed, curve, prompt_compensate=prompt_compensate)
+        result = apply_noise_corrupt(conditioning, embedding, strength, seed, curve, token_repeat=token_repeat)
         return (result,)
 
 

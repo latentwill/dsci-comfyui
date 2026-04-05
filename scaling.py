@@ -113,9 +113,9 @@ def make_v_only_attn_patch(num_concept: int, strength: float):
 
 
 
-# Reference sequence length from training previews (~15 text + ~5 concept).
-# Prompts at or below this length get no compensation.
-_PROMPT_REF_LEN = 20
+# Reference text token count from training previews (~15 text tokens).
+# Token repetition targets this ratio of concept:text.
+_REF_TEXT_LEN = 15
 
 
 def apply_noise_corrupt(
@@ -124,7 +124,7 @@ def apply_noise_corrupt(
     strength: float,
     seed: int = 42,
     curve: float = 1.25,
-    prompt_compensate: bool = False,
+    token_repeat: bool = False,
 ) -> list:
     """Apply concept embedding with noise corruption for smooth strength control.
 
@@ -133,10 +133,11 @@ def apply_noise_corrupt(
       strength=1.0 → original concept direction (full concept).
       strength=0.0 → no concept tokens (baseline).
 
-    prompt_compensate: When True, reduces directional corruption for longer
-      prompts so concept tokens maintain competitive attention share. At
-      reference length (~20 tokens) no adjustment is made. Longer prompts
-      push effective toward 1.0 (less corruption = stronger concept direction).
+    token_repeat: When True, duplicates concept tokens proportional to prompt
+      length so concept maintains ~25% attention share regardless of text length.
+      At reference length (~15 text tokens, ~5 concept) no repetition occurs.
+      At 100 text tokens, concept tokens are repeated ~7x (5→35 tokens, ~26% share).
+      Each repeated token gets independent noise corruption.
 
     Three mechanisms work together:
     1. Power curve: `effective = strength^curve` maps slider to useful range.
@@ -152,10 +153,6 @@ def apply_noise_corrupt(
     Noise floor (0.15): below this effective threshold, tokens are skipped
     entirely. Noise-dominated tokens at visible magnitude create random
     colorful interference — better to produce baseline than random art.
-
-    Note: magnitude-only scaling (former `scale` parameter) was removed because
-    softmax attention saturates on direction — magnitude changes have no effect
-    once the concept's angular signature is established (Experiment 16).
     """
     _validate_dims(conditioning, embedding)
 
@@ -178,16 +175,15 @@ def apply_noise_corrupt(
         tokens = embedding["tokens"].unsqueeze(0).expand(cond_tensor.shape[0], -1, -1)
         tokens = tokens.to(dtype=cond_tensor.dtype, device=cond_tensor.device)
 
-        # Prompt length compensation: reduce corruption for longer prompts
-        # so concept direction survives against more text competition.
-        # Uses sqrt of length ratio for gentle compensation.
-        eff = effective
-        if prompt_compensate:
-            total_len = cond_tensor.shape[1] + num_concept
-            if total_len > _PROMPT_REF_LEN:
-                ratio = total_len / _PROMPT_REF_LEN
-                compensation = 1.0 - (1.0 / (ratio ** 0.5))
-                eff = min(eff + compensation * (1.0 - eff), 1.0)
+        # Token repetition: duplicate concept tokens to maintain attention share
+        # against longer prompts. Targets the training-regime ratio (~5 concept
+        # per ~15 text). Each repeated token gets independent noise.
+        repeats = 1
+        if token_repeat:
+            text_len = cond_tensor.shape[1]
+            if text_len > _REF_TEXT_LEN:
+                repeats = max(1, round(text_len / _REF_TEXT_LEN))
+                tokens = tokens.repeat(1, repeats, 1)
 
         gen = torch.Generator(device=tokens.device)
         gen.manual_seed(seed)
@@ -197,15 +193,16 @@ def apply_noise_corrupt(
         noise = noise * (token_norms / noise_norms)
 
         # Direction corruption: blend concept toward random noise
-        corrupted = eff * tokens + (1.0 - eff) * noise
+        corrupted = effective * tokens + (1.0 - effective) * noise
         # Magnitude suppression: scale norms down so low-strength tokens
         # are invisible to softmax (small q·k → uniform attention → no effect).
         # Without this, noise tokens at full norm act as "random concepts."
-        corrupted = corrupted * eff
+        corrupted = corrupted * effective
 
         combined = torch.cat([cond_tensor, corrupted], dim=1)
 
-        _extend_masks(metadata, num_concept, cond_tensor.device, cond_tensor.dtype)
+        num_added = num_concept * repeats
+        _extend_masks(metadata, num_added, cond_tensor.device, cond_tensor.dtype)
         result[i] = (combined, metadata)
 
     return result
