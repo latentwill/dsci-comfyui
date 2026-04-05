@@ -460,12 +460,20 @@ def make_double_block_patch(concept_tokens, strength: float, block_start: float 
     call_count = [0]
     total_blocks = [0]  # discover total block count from max block_index seen
 
-    def patch(h, transformer_options):
-        if strength < 1e-6:
-            return h
+    def patch(args, extra_args):
+        """Block replacement patch. Calls original block, then adds concept residual.
 
-        img = h["img"]
-        block_idx = h.get("block_index", 0)
+        args: {"img": x, "txt": context, "vec": c_mod, "pe": pe, ...}
+        extra_args: {"original_block": callable, ...}
+        """
+        # Run the original transformer block first
+        out = extra_args["original_block"](args)
+
+        if strength < 1e-6:
+            return out
+
+        img = out["img"]
+        block_idx = args.get("block_index", extra_args.get("block_index", 0))
 
         # Track total blocks for block range filtering
         if block_idx + 1 > total_blocks[0]:
@@ -475,7 +483,7 @@ def make_double_block_patch(concept_tokens, strength: float, block_start: float 
         if total_blocks[0] > 1:
             block_frac = block_idx / max(total_blocks[0] - 1, 1)
             if block_frac < block_start or block_frac > block_end:
-                return h
+                return out
 
         call_count[0] += 1
         if call_count[0] <= 3:
@@ -509,9 +517,9 @@ def make_double_block_patch(concept_tokens, strength: float, block_start: float 
         # Add concept direction residual to all image tokens
         # c_dir: [1, D] → broadcast to [B, seq, D]
         residual = strength * c_dir * mean_norm
-        h["img"] = img + residual
+        out["img"] = img + residual
 
-        return h
+        return out
 
     return patch
 

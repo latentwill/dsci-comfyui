@@ -654,6 +654,9 @@ class KinamixDoubleBlockPatch:
 
         patched = model.clone()
         patch_fn = make_double_block_patch(concept_tokens, strength, block_start, block_end)
+        # Register as block replacement for all double blocks
+        # set_model_patch_replace uses key ("double_block", block_index)
+        # To patch ALL blocks, we use set_model_patch which appends to patches list
         patched.set_model_patch(patch_fn, "double_block")
 
         return (patched,)
