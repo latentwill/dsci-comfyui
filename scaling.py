@@ -409,23 +409,29 @@ def make_corridor_kv_attn1_patch(num_concept: int, gates: torch.Tensor):
 
 
 def make_activation_steering_patch(concept_tokens, strength: float):
-    """Create an attn1 output patch that adds concept direction as a residual.
+    """Create an attn1 output patch that adds concept residual via proximity.
 
-    Instead of fighting softmax (which controls attention weights), this adds
-    the concept direction AFTER attention has computed. The concept signal
-    enters the generation pathway directly, affecting all tokens (image + text)
-    at every transformer block.
+    For each token in the attention output, computes cosine similarity to
+    each concept token. Tokens close to a concept token get steered toward
+    that specific concept token. Distant tokens are left untouched.
+
+    This is proximity tinting but operating on the MODEL'S internal
+    representations at every transformer block, not just raw conditioning.
+    The representations evolve through the network, so "nearby" changes
+    at each layer.
 
     Args:
         concept_tokens: Concept embedding tokens, shape [num_concept, D]
-        strength: How much concept direction to add (0.0 = none, 1.0 = full)
+        strength: How much to steer nearby tokens (0.0 = none, 1.0 = full)
 
     Returns:
         Callable(output, extra_options) → output tensor
     """
     import torch.nn.functional as F
 
-    concept_dir = F.normalize(concept_tokens.mean(dim=0), dim=0)  # [D]
+    # Precompute normalized concept tokens for similarity
+    # Shape: [num_concept, D]
+    concept_normed = F.normalize(concept_tokens, dim=-1)
     call_count = [0]
 
     def patch(output, extra_options):
@@ -440,23 +446,49 @@ def make_activation_steering_patch(concept_tokens, strength: float):
             print(f"[Kinamix Activation Steering] (suppressing further logs)")
 
         out_dim = output.shape[-1]
-        concept_d = concept_dir.shape[0]
+        concept_d = concept_normed.shape[-1]
 
-        if out_dim == concept_d:
-            direction = concept_dir.to(device=output.device, dtype=output.dtype)
-        elif out_dim < concept_d:
-            direction = concept_dir[:out_dim].to(device=output.device, dtype=output.dtype)
-            direction = F.normalize(direction, dim=0)
+        # Handle dim mismatch: use min of both dims
+        use_dim = min(out_dim, concept_d)
+        c_normed = F.normalize(concept_normed[:, :use_dim], dim=-1).to(
+            device=output.device, dtype=output.dtype
+        )
+
+        # Flatten batch dims for similarity computation
+        orig_shape = output.shape
+        flat = output.reshape(-1, out_dim)  # [B*seq, D]
+        flat_normed = F.normalize(flat[:, :use_dim], dim=-1)  # [B*seq, use_dim]
+
+        # Cosine similarity: each output token vs each concept token
+        # [B*seq, num_concept]
+        sims = flat_normed @ c_normed.T
+
+        # For each token, find nearest concept token and similarity
+        max_sims, nearest_idx = sims.max(dim=-1)  # [B*seq]
+
+        # Proximity gate: sigmoid centered at 0.1, temperature 0.1
+        gates = torch.sigmoid((max_sims - 0.1) / 0.1)  # [B*seq]
+
+        # Get nearest concept direction for each token (in full output dim)
+        if out_dim <= concept_d:
+            nearest_dirs = concept_normed[nearest_idx, :out_dim].to(
+                device=output.device, dtype=output.dtype
+            )
         else:
-            direction = torch.zeros(out_dim, device=output.device, dtype=output.dtype)
-            direction[:concept_d] = concept_dir.to(device=output.device, dtype=output.dtype)
-            direction = F.normalize(direction, dim=0)
+            nearest_full = concept_normed[nearest_idx].to(
+                device=output.device, dtype=output.dtype
+            )
+            nearest_dirs = torch.zeros(flat.shape[0], out_dim,
+                                       device=output.device, dtype=output.dtype)
+            nearest_dirs[:, :concept_d] = nearest_full
+        nearest_dirs = F.normalize(nearest_dirs, dim=-1)
 
-        out_norm = output.norm(dim=-1, keepdim=True).mean()
-        if out_norm < 1e-6:
-            out_norm = torch.ones(1, device=output.device, dtype=output.dtype)
-        residual = strength * direction * out_norm
+        # Scale residual by token magnitude and gate
+        token_norms = flat.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+        gate_scale = (gates * strength).unsqueeze(-1)  # [B*seq, 1]
+        residual = gate_scale * nearest_dirs * token_norms
 
-        return output + residual
+        result = flat + residual
+        return result.reshape(orig_shape)
 
     return patch

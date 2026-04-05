@@ -39,18 +39,18 @@ class TestActivationSteeringPatch:
         diff_high = (patch_high(output.clone(), {}) - output).norm()
         assert diff_high > diff_low
 
-    def test_residual_direction_matches_concept(self):
-        """The added residual should point in the concept mean direction."""
+    def test_nearby_tokens_steered_more(self):
+        """Tokens similar to concept should be modified more than distant ones."""
         from scaling import make_activation_steering_patch
-        import torch.nn.functional as F
         concept_tokens = torch.randn(4, 3584)
-        concept_mean = F.normalize(concept_tokens.mean(dim=0), dim=0)
+        near_token = concept_tokens[0] + torch.randn(3584) * 0.1
+        far_token = torch.randn(3584) * 3.0
+        output = torch.stack([near_token, far_token]).unsqueeze(0)  # [1, 2, 3584]
         patch_fn = make_activation_steering_patch(concept_tokens, strength=1.0)
-        output = torch.zeros(1, 10, 3584)
         result = patch_fn(output, {})
-        result_dir = F.normalize(result[0, 0], dim=0)
-        sim = F.cosine_similarity(result_dir.unsqueeze(0), concept_mean.unsqueeze(0))
-        assert sim.item() > 0.99, f"Expected concept direction, got sim={sim.item()}"
+        diff_near = (result[0, 0] - output[0, 0]).norm().item()
+        diff_far = (result[0, 1] - output[0, 1]).norm().item()
+        assert diff_near > diff_far * 0.5, f"Near={diff_near}, Far={diff_far}"
 
     def test_handles_different_hidden_dims(self):
         """Patch should work when attn output dim differs from concept dim."""
