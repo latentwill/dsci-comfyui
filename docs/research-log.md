@@ -369,6 +369,50 @@ attn_logits[:, :, :, concept_positions] += bias  # before softmax
 
 ---
 
+## Basin Phase Transition Discovery (2026-04-05)
+
+### Observation
+
+Mean-based concept tinting (Exp 19) revealed a **phase transition** between tint=0.5 and tint=0.7:
+- **tint 0.0-0.5:** Gradual compositional changes. Text tokens remain in the text-interpretable region of representation space. Concept influence is subtle — generic "weight decay" look.
+- **tint 0.7:** Sudden shift to strong blue coloring with fundamentally different artistic results. Matches appearance of ~10k training step checkpoints (early/undertrained embeddings).
+- **tint 0.7+:** Deep in the concept's low-frequency basin.
+
+### Theory: Language Basin Boundary Crossing
+
+The phase transition is the text tokens crossing a **basin boundary** in the model's representation space. Below the threshold, tokens are "text with concept flavor." Above, they've entered the concept's low-frequency basin — the same region concept tokens occupy at ~10k training steps.
+
+**Why it matches early training:** The concept MEAN direction encodes only low-frequency features (dominant color, overall tone) because:
+1. The 4-5 final concept tokens each specialize in different aspects (color, texture, grain, composition)
+2. Their mean averages out all per-token specificity
+3. Low-frequency features (color) are what all tokens share — high-frequency features (texture, style) are encoded in per-token deviations from mean
+4. Neural networks learn low-freq first (~10k steps) → high-freq later (convergence)
+5. Therefore: concept mean ≈ ~10k step checkpoint in representation space
+
+### Ablation Required (pending)
+
+| Test | Variable | Purpose |
+|---|---|---|
+| Fine-grained sweep (0.50, 0.55, 0.60, 0.65, 0.70) | Tint value | Map exact threshold — sharp or gradual? |
+| Same sweep, different concept embeddings | Concept identity | Universal threshold (model geometry) or per-concept? |
+| Same sweep, short vs long prompts | Prompt length | Does count affect basin boundary position? |
+| Same sweep, different seeds | Seed stability | True basin (stable) or compositional artifact (noisy)? |
+
+### Research Directions
+
+**Inference implications:**
+- **Basin-aware tinting:** If threshold is stable, tint right up to boundary = maximum concept influence while staying text-interpretable. Controllable basin surfing.
+- **Concept decomposition:** Mean = color/tone control. Per-token deviation from mean = texture/style control. Two separable sliders.
+- **Full-spectrum tinting:** Mean tint for low-freq + proximity tint for high-freq = potentially complete concept at any prompt length.
+
+**Training implications:**
+- **Warm-start initialization:** Initialize concept tokens at concept mean of a related concept. Skip ~10k steps of basin-finding. Previous warmup tests produced worse results, but those didn't have strength control for evaluation — warmup + noise corruption strength might reveal whether the warm-started tokens actually converge faster to high-freq specialization.
+- **Curriculum loss design:** Shared loss early (all tokens toward mean), divergence loss later (tokens specialize). Mirrors the natural low-freq → high-freq trajectory.
+- **Training diagnostic:** Low per-token variance after full training = tokens never specialized = concept too simple for N tokens, or stuck in low-freq basin.
+- **Per-token role analysis:** Compute each token's deviation from mean to identify which token learned which feature. Could inform token count decisions (do you need 4 or 8 tokens for this concept's complexity?).
+
+---
+
 ### Final Validation: Apply Embedding Qwen — Confirmed Winner (2026-04-05)
 
 | | |
