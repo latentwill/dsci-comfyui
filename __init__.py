@@ -19,6 +19,10 @@ from .nodes import (
     KinamixPostInputApply,
     KinamixPostInputPatch,
 )
+from .cfg_tri_nodes import (
+    NODE_CLASS_MAPPINGS as _CFGTRI_CLASS_MAPPINGS,
+    NODE_DISPLAY_NAME_MAPPINGS as _CFGTRI_DISPLAY_MAPPINGS,
+)
 
 NODE_CLASS_MAPPINGS = {
     "KinamixLoadEmbedding": KinamixLoadEmbedding,
@@ -59,5 +63,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "KinamixPostInputApply": "Kinamix Post Input Apply",
     "KinamixPostInputPatch": "Kinamix Post Input Patch",
 }
+
+NODE_CLASS_MAPPINGS.update(_CFGTRI_CLASS_MAPPINGS)
+NODE_DISPLAY_NAME_MAPPINGS.update(_CFGTRI_DISPLAY_MAPPINGS)
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
