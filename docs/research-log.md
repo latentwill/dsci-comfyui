@@ -779,6 +779,66 @@ Tests: 18/18 pass after fixes. Sanity run (cs=3.5): 192 s cold, 89 s warm, image
 
 ---
 
+### Exp 33 — Kickoff: airbrush_test8_negative (2026-04-22)
+
+Training run wired in `kinamix-labs-vector` as `airbrush_test8_negative`. All
+loss infrastructure, telemetry, and distractor pool live in that repo; this
+log section is a pointer so future research checks land in the right place.
+
+**Where the code lives:**
+
+| Component | Path |
+|---|---|
+| Loss implementation | `kinamix-labs-vector/modules/cfg_aware_loss.py` (extended) |
+| Distractor pool | `kinamix-labs-vector/modules/distractor_pool.py` (new) |
+| Pool data | `kinamix-labs-vector/data/distractors_negatives.txt` (new) |
+| Training loop | `kinamix-labs-vector/train_dsci.py` (extended) |
+| kef experiment | `kinamix-labs-vector/experiments/airbrush_test8_negative.py` |
+| Run script | `kinamix-labs-vector/scripts/run_airbrush_test8_negative.sh` |
+| Plan doc | `kinamix-labs-vector/docs/superpowers/plans/2026-04-22-airbrush-test8-negative.md` |
+| Unit tests | `kinamix-labs-vector/tests/test_cfg_invariance_loss.py`, `tests/test_distractor_pool.py` |
+
+**Grid (1×3 strategy axis, 1500 steps each, 5 tokens, LR 1.85e-4, constant):**
+
+- **A: baseline_dmag_cda_tid** — existing DMag+CDA+TID floor (the airbrush_test6 inheritance).
+- **B: cfg_inv_only** — +`cfg_inv_weight=0.5` with the categorized distractor pool. Isolates negative-prompt robustness.
+- **C: cfg_inv_ang_stab** — +`ang_stab_weight=0.3`. Full Exp 33 stack.
+
+Init from scratch (existing checkpoints learned direction-collapse under
+same-text CFG — bad init for CFG-invariant objective).
+
+**Distractor pool** (50/20/15/10/5 quality/extended/content/style/empty) was
+chosen after reviewing that `v_uncond` at inference is dominated by standard
+user negatives, not arbitrary captions. Category mix gives both inference-
+distribution match AND enough text variety to keep `d` truly text-agnostic.
+
+**Telemetry bucketed by category** (`cfg_inv_cos_quality`, `..._extended`,
+`..._content`, `..._style`, `..._empty`) so we can see per-bucket whether
+`d` is surviving the distributions that actually matter at inference.
+
+**Kill switches:** per §"In-Flight Telemetry" above — `d_magnitude_ratio`
+floor at 500 steps, joint `cos_inv`/`cos_ang` floor at 2000 steps.
+
+**Validation against this node** (once training completes):
+
+```
+KinamixCFGTriApply + each checkpoint @ cfg=5, concept_scale=3.5, negative ∈ {
+    "",
+    "blurry, low quality",
+    "blurry, low quality, text, watermark, deformed, bad anatomy, jpeg artifacts",
+    "plastic, artificial, cartoon, 3d render"
+}
+```
+
+Cell C passes all four; cell B must pass the first three; cell A is the
+regression baseline. Also sweep `concept_scale ∈ {0, 0.25, 0.5, 0.75, 1.0,
+2.0, 3.5}` against `""` to evaluate smoothness.
+
+**Results target:** Append §"Exp 33 — Results" below this section with the
+verdict and any weight/pool adjustments for v2.
+
+---
+
 ### MMDiT Patch Point Investigation (2026-04-05)
 
 Comprehensive audit of ComfyUI model patch points for Qwen-Image/Flux:
