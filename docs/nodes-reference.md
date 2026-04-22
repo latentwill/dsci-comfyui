@@ -126,6 +126,46 @@ Uses directional noise corruption — the only mechanism that produces smooth gr
 
 ---
 
+### Kinamix CFG-Tri Apply (3-pass)
+
+Experimental two-knob guidance: rewires KSampler's CFG as a 3-way velocity-residual combine, letting `cfg` drive text guidance (against the user's real negative prompt) and `concept_scale` drive concept amplification independently.
+
+```
+v = v_uncond + cfg·(v_text − v_uncond) + concept_scale·(v_full − v_text)
+```
+
+- `v_uncond` — negative forward (ComfyUI already runs this)
+- `v_full` — positive + concept tokens (ComfyUI already runs this; CFG-Tri appends the concept block here)
+- `v_text` — positive WITHOUT concept (3rd forward CFG-Tri adds inside the sampler)
+
+| Input | Type | Default | Range |
+|-------|------|---------|-------|
+| model | MODEL | — | — |
+| positive | CONDITIONING | — | — |
+| embedding | KINAMIX_EMBEDDING | — | — |
+| concept_scale | FLOAT | 3.5 | 0.0 - 10.0 (step 0.1) |
+
+| Output | Type | Description |
+|--------|------|-------------|
+| model | MODEL | Model with `sampler_cfg_function` patched |
+| positive | CONDITIONING | Positive conditioning with concept tokens appended |
+
+**Workflow:**
+```
+Load Embedding ──────────┐
+CLIP Encode (prompt) ───→ Kinamix CFG-Tri Apply → model  → KSampler.model
+                                                → positive → KSampler.positive
+CLIP Encode (negative) ─────────────────────────────────→ KSampler.negative
+KSampler.cfg = text guidance (e.g. 4.0)
+Node concept_scale = concept amplification (e.g. 3.5)
+```
+
+**Cost:** 3 transformer forwards per denoising step instead of 2 — roughly +50% sampling time.
+
+**Status (2026-04-22):** Mechanism validated on Qwen-Image MMDiT — the sampler hook fires and the math runs end-to-end. However, `concept_scale` on the current α=1-trained embeddings is **phase-discontinuous** rather than a smooth knob: sub-training-magnitude values (cs ≲ 2) look like the baseline, the output snaps into the concept basin around cs≈3.5, and coherence breaks down above ~cs=7. Use as a structured two-axis exploration tool, not a smooth strength slider. See Exp 30 in the research log for the full sweep and Exp 33 for the retrain direction that would unlock smoothness.
+
+---
+
 ### Activation Steering Apply
 
 Prepare concept embedding for residual injection into the model's attention output. Must be paired with Activation Steering Patch.

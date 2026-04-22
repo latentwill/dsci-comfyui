@@ -2,8 +2,8 @@
 
 **Project:** kinamix-embeddings-comfyui
 **Started:** 2026-04-03
-**Last Updated:** 2026-04-05
-**Status:** COMPLETE — Noise Corruption confirmed as the winner. Apply Embedding Qwen node delivers smooth 0-100% strength control via directional corruption. `scale` parameter removed — magnitude-only operations are no-ops due to softmax saturation (Exp 16). 16 experiments, 1 winner.
+**Last Updated:** 2026-04-22
+**Status:** Noise Corruption remains the best inference-only strength mechanism (2026-04-05). Exp 30 ran 2026-04-22: the 3-pass CFG-Tri infrastructure is validated end-to-end on MMDiT — sampler hook fires, math is correct — but `concept_scale` is phase-discontinuous on the current α=1-trained embeddings, as theory predicts. The next meaningful move on smoothness is the Exp 33 retrain (angular stability + CFG invariance), which is specifically designed to make `d` a canonical direction against which `α·d` scales linearly.
 
 ---
 
@@ -741,6 +741,41 @@ The telemetry forward passes are not strictly free — but `v_distractor` and `v
 3. **Exp 33 third (the primary training direction).** Retrain with CFG-invariance + angular-stability loss terms. The output embedding is the same shape — still a tiny `.pt`. Strength emerges from angular stability + CFG-Tri inference wiring. Negative emerges from CFG-invariance. Both problems solved inside the product contract.
 
 **Key insight re-stated:** Exp 30 is the strength *mechanism* (velocity residual scaling). Exp 33 is what makes it *smooth* (angularly stable `d`). They're two halves of the same solution — one at inference, one at training. The tiny file is preserved throughout.
+
+### Exp 30 — Result (2026-04-22)
+
+**Embedding:** `airbrush1_8000.safetensors` (num_concept=5, dim=3584)
+**Setup:** Qwen-Image fp8, euler/simple, 20 steps, 1024², seed=42, `cfg=4.0`, real negative prompt "blurry, low quality, text, watermark".
+**Sweep:** `concept_scale ∈ {0.0, 0.5, 1.0, 2.0, 3.5, 5.0, 7.0, 10.0}`.
+
+**Verdict: mechanism validated, smoothness refuted — exactly the split the hypothesis predicted.**
+
+| Check | Outcome |
+|---|---|
+| Does `set_model_sampler_cfg_function` fire on MMDiT? | **Yes.** `[Kinamix CFG-Tri] cfg_fn fired (step 1)` logs each job. Velocity-residual strategy is not architecturally blocked (unlike `attn2_*` patches). |
+| Does the 3-pass math run end-to-end without crashing? | **Yes** — after two bug fixes (see below). |
+| Does `concept_scale` produce a smooth, monotonic strength ramp? | **No.** cs ∈ {0.0, 0.5, 1.0, 2.0} all look like slight variations of the baseline portrait — concept barely present. At cs=3.5 the output **snaps** into a photographic basin (phase shift, not a gradient). cs=5.0 and cs=7.0 explore the concept basin productively. cs=10.0 degrades into "overwhelming blue weirdness" — the upper edge where the velocity residual pushes off-manifold. |
+| Does above-training-magnitude cs blow out? | Stable in {5, 7}; **degrades at 10** (blue cast, loss of coherence). Usable range appears to be roughly cs ∈ [3.5, 7], with the concept basin entered at ~3.5 and coherence breaking down somewhere between 7 and 10. |
+| Cost | ~89 s per job on A4500 (warm model), vs ~60 s for 2-pass baseline — ~50% slower, matching the "3 forwards instead of 2" prediction. |
+
+**Why the phase shift is expected, not a bug:** Concept tokens were trained at α=1 only. The DiT has no inductive bias for fractional α to mean "partial concept" — there's nothing in training that says α=0.5 should look halfway between baseline and concept. The sharp transition at cs≈3.5 is the basin boundary; below it the text basin wins, above it the concept basin wins. This is the same failure class as every other strength method on these embeddings — it's a property of *how the embeddings were trained*, not of the CFG-Tri inference formula.
+
+**What this means for the Exp 33 plan:** unchanged and strengthened. The mechanism (`α·d` velocity residual) is correct and the infrastructure is ready; it's `d` itself that isn't yet a canonical direction. Angular stability loss is exactly the term that would collapse the basin boundary into a continuous gradient. Exp 33 can now proceed against a working inference rig.
+
+#### Bugs found and fixed during Exp 30
+
+The original `cfg_tri_nodes.py` compiled and unit-tested cleanly but had two independent defects that only surface on a real MMDiT sample — the tests stubbed `comfy.samplers.calc_cond_batch`, so neither the cond-format contract nor the epsilon/x0 contract was exercised.
+
+1. **Raw-cond vs processed-cond format mismatch** — `calc_cond_batch` expects its `conds` argument to be the *processed* list (dicts with `model_conds`, `cross_attn`, `uuid`), not the raw `[(tensor, metadata), …]` form from `CLIPTextEncode`. The closure was snapshotting the raw form in `execute()` and passing it through, which crashed inside `get_area_and_mult` with `TypeError: list indices must be integers or slices, not str`. **Fix:** stop snapshotting text_only_cond at node-build time; instead derive it at cfg-time from `args["input_cond"]` (the processed positive cond ComfyUI hands to the `sampler_cfg_function`) by slicing the trailing `num_concept` tokens off each `CONDCrossAttn` tensor in `model_conds`. No re-encoding needed.
+
+2. **x0-form vs epsilon-form return type** — `sampler_cfg_function` is called as `cfg_result = x - fn(args)`; i.e. the callback must return **epsilon** (noise prediction), and ComfyUI inverts it into x0. The existing code read `cond_denoised`/`uncond_denoised` (x0), combined them in x0-space, and returned that — so ComfyUI's `x - (x0-form combination)` produced garbage, and the sampler denoised in the wrong direction. Symptom: every output was pure noise, including cs=0.0 (which should be equivalent to vanilla CFG and therefore a clean portrait). **Fix:** work in epsilon space throughout — read `args["cond"]` and `args["uncond"]` (already epsilon-form), convert the extra text-only forward via `eps_text = x - x0_text`, and return the 3-way combine in epsilon space. Reference implementation pattern: `comfy_extras/nodes_video_model.py::linear_cfg`.
+
+Both fixes landed together with:
+- A `_strip_concept_from_processed_cond` helper (covered by unit tests for seq-dim slicing, mask handling, and no-op pass-through on pooled / scalar conds).
+- A round-trip test verifying `x - fn(args)` at `concept_scale=0.0` reproduces the standard CFG formula in x0 space — guards against epsilon/x0 confusion regressing.
+- An end-to-end test that feeds a realistic processed `input_cond` shape through the closure (would have caught bug #1 if it had existed originally).
+
+Tests: 18/18 pass after fixes. Sanity run (cs=3.5): 192 s cold, 89 s warm, image renders correctly.
 
 ---
 
