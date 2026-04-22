@@ -584,6 +584,166 @@ slider 100% → effective 1.00 → full concept
 | **Ed's notes** | This is the direction — need a different injection point. |
 | **Status** | IMPLEMENTED — **awaiting test**. |
 
+---
+
+## New Research Directions — Unified Strength + Negative (2026-04-21)
+
+**Product constraint (non-negotiable):** DSCI embeddings must stay TI-style — a single tiny `.pt` file (~70 KB = num_tokens × hidden_dim × 4 bytes), portable, swappable, shareable. Any "solution" that requires per-block modulation parameters, DiT weight modification, or multi-megabyte auxiliary files violates the product contract and is deprioritized regardless of technical merit.
+
+**Reframe:** Strength and negative prompting are the same problem. Both ask "can I dial concept influence independently of the text channel?" Both fail for the same reason: concept lives INSIDE the text channel (as appended tokens competing in softmax). Any solution that gives concept its own independent pathway (separate from text-conditioned velocity, separate from softmax competition) solves both at once — **provided it respects the tiny-file constraint**.
+
+**Why every existing strength method is a hack:**
+- Magnitude scaling (Exp 1, SLERP, perp projection) — softmax normalizes it away. No-op.
+- V-only, gated attn1, corridor KV — surgical softmax interventions, still binary near transitions.
+- Noise corruption (winner) — WORKS by staying on-manifold and spreading concept across random directions, but it's a degradation not a scaling. Stochastic, not a clean scalar.
+- Double-block residual (Exp 29) — closer to right idea (bypasses softmax) but the `strength * concept_dir * mean_img_norm` scalar is on an untrained direction, so linear-in-residual ≠ linear-in-output.
+
+**The deeper insight:** concept tokens were trained at α=1 only. The DiT never saw "half a concept." There's no inductive bias for any α ∈ (0, 1) to mean anything continuous. You are asking the model to interpolate behavior it was never trained to interpolate.
+
+**Therefore, truly solving strength requires one of:**
+- (a) A pathway the model does respond linearly to (velocity residuals, AdaLN modulation) — runtime.
+- (b) Training-time exposure to continuous α (strength as a first-class augmentation) — training.
+- (c) Post-hoc distillation of the trained concept into a continuously-controllable form (LoRA α).
+
+And (a), (b), (c) all happen to ALSO decouple concept from the text channel — which is why they solve negative prompting as a byproduct.
+
+### Exp 30: CFG-Tri as Unified Strength Knob (verification first)
+
+| | |
+|---|---|
+| **Hypothesis** | `KinamixCFGTriApply` already computes `v = v_uncond + cfg*(v_text - v_uncond) + concept_scale*(v_full - v_text)`. `concept_scale` IS a clean linear scalar on a velocity residual — exactly the shape strength should have been from the start. If the cfg_fn closure actually fires, this single node solves both problems: `cfg` governs text contrast against the user's real negative prompt, `concept_scale` governs concept strength, and the two axes are mathematically decoupled. |
+| **Method** | (1) Sanity check the cfg_fn fires — add a `call_count` counter to the closure in `_make_cfg_tri_fn`, log after first step. If it doesn't fire, MMDiT is ignoring `set_model_sampler_cfg_function` (like it ignores attn2_patch) and this whole approach is dead. (2) If it fires, run a concept_scale sweep at {0, 0.5, 1.0, 2.0, 3.5, 5.0, 7.0, 10.0} with a real negative prompt ("blurry, low quality, text"). Compare to noise-corruption + same-prompt hack. (3) Characterize smoothness: does output quality vary monotonically with concept_scale? Is there a binary cliff or a continuous gradient? |
+| **Why dual** | `cfg` handles user's arbitrary negative text (CFG is doing its normal job on `v_text - v_uncond`). `concept_scale` is a linear velocity residual on `(v_full - v_text)` — the exact direction trained during DSCI. Strength = α. Negative = arbitrary. Two knobs, no competition. |
+| **Cost** | 3 transformer forwards per step instead of 2. ~50% slower sampling. |
+| **Failure modes to watch** | cfg_fn doesn't fire (MMDiT sampler hook incompatibility). Output goes unstable at high concept_scale (velocity residual too large to stay on the flow-matching manifold — mitigate with `concept_scale` capped at 5 initially). concept_scale behaves linearly for small values but saturates due to flow-matching dynamics not being linear in pixel space. |
+| **Status** | UNTESTED — **test first, highest priority**. This is a zero-retraining, zero-new-code validation of whether the unified strength knob already exists in the codebase. |
+
+### Exp 31: Softmax Logit Temperature on Concept Tokens
+
+| | |
+|---|---|
+| **Hypothesis** | Magnitude scaling of concept K/V vectors is a no-op because softmax normalizes (Exp 1, 16). But scaling the **logits** directly — i.e., multiplying `q · k_concept / sqrt(d)` by a temperature `τ` BEFORE the softmax exponentiation — is NOT normalized away. `τ=1`: normal concept dominance. `τ=0`: concept logits → 0, attention share collapses to `1/seq_len`. `τ ∈ (0, 1)`: continuous control of concept's attention mass share. |
+| **Method** | In attn1_patch, after computing Q and K but before softmax, compute `attn_scores = Q @ K.transpose(-2,-1) / sqrt(d)`. Scale the slice corresponding to concept keys: `attn_scores[..., -num_concept:] *= τ`. Then softmax normally. This is a runtime-only change to `nodes.py`. |
+| **Why dual** | Combined with "concept on both rails" (Solution 2 from the earlier analysis), negative is solved. Strength is τ. Two-line patch. |
+| **Why it's different from magnitude scaling** | `scale(k) * q = scale · (k · q)` — linear in magnitude. Softmax then normalizes the exp of that. `τ · (q · k)` is inside the softmax exponent: `exp(τ · q · k) / Z`, which is equivalent to temperature — a bona fide continuous knob on attention mass. |
+| **Theoretical grounding** | This is mathematically equivalent to `τ` as an inverse-temperature on a subset of logits. At τ=0, concept tokens contribute `exp(0)/Z = 1/seq_len` (a fixed, small share). At τ=1, they contribute whatever softmax naturally gives. For τ ∈ (0, 1), concept attention share is a monotonic function of τ. |
+| **Risk** | DiT was never trained with concept at reduced attention share — the OOD question again. Possible that τ < 1 produces uncanny-valley concept bleed instead of clean weakening. But should be smoother than binary. |
+| **Status** | UNTESTED — second priority. Small code change, testable in one session. |
+
+### Exp 32: Post-Hoc Concept → LoRA Distillation (α-gated) — **DEPRIORITIZED: violates tiny-file constraint**
+
+| | |
+|---|---|
+| **Hypothesis** | Take the trained concept tokens as-is. Distill their effect into a low-rank LoRA on DiT attention/MLP projections, where LoRA alpha is a first-class continuous scalar. Inference runs with LoRA alpha ∈ [0, 1] (or beyond) as strength. Negative rail runs with alpha=0. Gandikota's Concept Sliders demonstrated smooth strength with LoRA alpha — we'd just be distilling OUR concept into THEIR proven vehicle. |
+| **Why dual** | LoRA alpha is a continuous scalar that works smoothly. Negative is resolved because LoRA doesn't touch the negative pass at all. Both problems evaporate. |
+| **Constraint violation** | LoRA files are MB-scale, not KB-scale embeddings. Breaks the TI-portability contract. Users can't share/swap concepts as tiny `.pt` files. Documented here for completeness but not a viable product direction. |
+| **Status** | NOT PURSUING — violates product contract. Keep in log in case constraint ever relaxes. |
+
+### Exp 33: CFG-Invariant + Angularly-Stable Concept Training — **PRIMARY TRAINING DIRECTION**
+
+**Respects tiny-file constraint.** No new parameters, no architecture changes. All improvement happens in the loss function. Output file is still `num_tokens × hidden_dim` concept tokens.
+
+| | |
+|---|---|
+| **Core hypothesis** | The root cause of BOTH negative-prompt failure AND strength non-linearity is the same: concept direction `d = v_full - v_text` was trained only under one specific condition (same-text subtraction at α=1). Train `d` to be well-behaved across conditions and both problems resolve simultaneously. |
+| **What "well-behaved" means** | Two properties: **(1) CFG-invariant** — `d` points in the same direction regardless of what negative text is subtracted. **(2) Angularly stable** — `d` points in approximately the same direction across different positive texts and different timesteps. Angular stability is what makes `α·d` a clean strength scalar at inference. |
+| **Training method** | In `cfg_aware_loss.py`, add two loss terms on top of existing flow-matching loss: **(a) CFG-invariance term:** sample distractor `other_text`, compute `v_distractor = DiT(x_t, t, other_text)` (no grad), enforce `cos_sim(v_full - v_distractor, d_true) > threshold`. Forces concept direction to survive arbitrary negative subtraction. **(b) Angular stability term:** at each step, compute `d` against two different positive texts from the template pool (`v_full_A - v_text_A` and `v_full_B - v_text_B`). Enforce `cos_sim(d_A, d_B) > threshold`. Forces concept direction to be a canonical, text-agnostic vector in velocity space. |
+| **How this addresses NEGATIVE** | CFG-invariance term trains `d` to be recoverable from `v_full - v_ANY_text`. At inference, CFG subtracts positive from user's real negative; the concept component of that delta still points along `d`. Concept survives arbitrary negative. |
+| **How this addresses STRENGTH** | Angular stability term makes `d` a canonical direction. Once `d` is stable, the inference-time mechanism `v_text + α·d` (as implemented in Exp 30's CFG-Tri) is mathematically clean: α is a linear scalar on a well-defined velocity vector. Because `d` is stable across timesteps, α=0.5 produces consistent "half-strength" behavior throughout the denoising trajectory instead of jittering. Strength becomes smooth as a byproduct of angular stability. Critically: **no new parameters** — the concept tokens are the same shape, the tiny file unchanged, strength is a pure inference-time knob against the trained-to-be-stable `d`. |
+| **Optional third term — explicit strength supervision** | If angular stability alone isn't enough, add: sample α ~ U(0, 1), compute `v_mixed = v_text + α·d.detach()`, decode partway via flow scheduler, add a perceptual consistency loss (e.g., DINO features between consecutive α values should vary smoothly). This directly supervises that the velocity-residual interpolation produces perceptually smooth outputs. Still no new parameters. |
+| **Cost** | CFG-invariance term: one extra forward per step (~33-50% more training compute). Angular stability term: one extra forward per step (another positive text). Total: ~2x training time. Can be mitigated by sampling each extra term every K steps. Requires retrain from scratch (or resume — the existing concept tokens might be a bad init because they learned direction-collapse under same-text). |
+| **Open questions** | Distractor source: random COCO captions? Semantically distant within a taxonomy? Adversarially chosen? Threshold values for cos_sim — start at 0.7 and anneal up? Template pool size for angular stability (current is 5 templates, might need 20+ for real diversity)? Whether to apply extra terms across all timesteps or focus on mid-range `t ∈ [0.3, 0.7]` where concept direction matters most? |
+| **Success criterion** | (1) Negative prompt with unrelated text ("blurry, low quality") doesn't collapse concept — stylization survives at cfg=3-7. (2) `concept_scale` sweep in CFG-Tri {0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 3.5} produces visibly monotonic, smooth strength progression. Both measurable before and after the retrain. |
+| **Status** | UNTESTED — **primary training-direction priority**. Respects tiny-file constraint. Solves both problems. Next training cycle. |
+
+#### Exp 33 — In-Flight Telemetry (log these, watch these)
+
+Without targeted logging, a Exp 33 retrain looks like any other training run — losses trend down and you have no idea whether `d` is actually becoming CFG-invariant or angularly stable until you generate images at the end. Log the following every ~10 steps so convergence (or collapse) is visible in real time.
+
+**Primary signals — the two properties we're training for:**
+
+| Metric | How to compute | What you want to see | Red flag |
+|---|---|---|---|
+| `cfg_invariance_cos` | `cos_sim(v_full - v_distractor, d_true)` averaged over batch | Rises from ~0.2-0.4 at init → 0.7+ by mid-training | Stays below 0.4 after 1k steps → CFG-invariance loss isn't engaging; raise its weight |
+| `angular_stability_cos` | `cos_sim(d_textA, d_textB)` averaged over batch | Rises from ~0.5 at init → 0.85+ by mid-training | Stays below 0.6 after 1k steps → `d` still text-dependent; concept will have jagged strength behavior |
+| `d_magnitude_ratio` | `mean(||d||) / mean(||v_text||)` | Stays roughly flat in 0.2-1.0 range | Collapses toward 0 → concept is being trained AWAY by aux losses; lower aux weights |
+| `d_temporal_cos` | cos_sim of `d` at `t=0.3` vs `t=0.7` for same prompt | Rises to 0.7+ — confirms direction is stable across denoising trajectory | Low or oscillating → strength won't be smooth across sampling steps |
+
+**Secondary signals — sanity checks:**
+
+| Metric | What it catches |
+|---|---|
+| Per-term loss curves: `flow_loss`, `cfg_inv_loss`, `ang_stab_loss` plotted separately | If `flow_loss` starts rising while aux losses fall, you're trading reconstruction quality for direction cleanliness — aux weights too high |
+| `distractor_cos` — `cos_sim(v_text, v_distractor)` distribution | If it's consistently high (>0.9), distractors are too semantically close to training prompts and the CFG-invariance term is trivially satisfied. Resample from a more diverse pool |
+| `||concept_tokens||` per token | Should stay in range similar to text hidden states (~2-5). Runaway growth → training instability. Collapse → dead tokens |
+| Angular distance between consecutive concept tokens | If all tokens converge to the same direction (`cos_sim → 1`), you have 1 effective token; if they diverge to orthogonal (`cos_sim → 0`), you have N independent concepts fighting |
+
+**Periodic validation (every 500 steps, ~30 sec each):**
+
+Generate 3 test images with a fixed seed:
+1. `concept_scale = 0.0` — should look like pure text prompt (baseline)
+2. `concept_scale = 1.0` — should look like moderate concept
+3. `concept_scale = 3.5` — should look like full concept (current training-time magnitude)
+
+Log `concept_scale_monotonicity` = whether a cheap perceptual metric (e.g., DINO embedding distance from baseline) increases monotonically across the three scales. If monotonicity breaks, strength isn't scalable yet — keep training or adjust weights.
+
+Also generate one image with a **real negative prompt** ("blurry, low quality, text, watermark") at `cfg=5.0, concept_scale=3.5`. Compare to same-prompt-as-positive baseline. If concept survives the real negative: negative problem solved. If it collapses: CFG-invariance hasn't converged yet.
+
+**Compact log line format** (one line per step, tail-friendly):
+
+```
+[step 2340] flow=0.0421 cfg_inv=0.0183 ang_stab=0.0094 | cos_inv=0.71 cos_ang=0.82 d_mag=0.48 d_temp=0.74
+```
+
+**Early-termination criteria** (save time on bad runs):
+- After 2k steps, if `cos_inv < 0.5` and `cos_ang < 0.6`, the aux losses aren't effective — kill and adjust weights or distractor sampling.
+- After 500 steps, if `d_magnitude_ratio < 0.05`, concept is being destroyed — kill immediately, lower aux weights by 10x.
+
+**Implementation sketch** (in `cfg_aware_loss.py` or a new `telemetry.py`):
+
+```python
+@torch.no_grad()
+def compute_telemetry(v_full, v_text, v_distractor, v_text_alt, v_full_alt):
+    d_true = v_full - v_text
+    d_alt  = v_full_alt - v_text_alt
+    d_cfg  = v_full - v_distractor
+    return {
+        "cfg_invariance_cos":  cos(d_cfg, d_true).mean().item(),
+        "angular_stability_cos": cos(d_true, d_alt).mean().item(),
+        "d_magnitude_ratio": (d_true.norm(dim=-1).mean() / v_text.norm(dim=-1).mean()).item(),
+    }
+```
+
+The telemetry forward passes are not strictly free — but `v_distractor` and `v_text_alt` are already being computed for the loss terms, so telemetry is effectively zero extra compute if we just capture the right tensors.
+
+### Exp 34: AdaLN Concept Modulation — **DEPRIORITIZED: violates tiny-file constraint**
+
+| | |
+|---|---|
+| **Hypothesis** | MMDiT already uses AdaLN for text conditioning. Move concept into per-block `Δγ, Δβ` deltas, trained with α ~ U(0,1) so α becomes a first-class continuous strength parameter. Solves both negative and strength by construction because concept is in a separate pathway from text. |
+| **Constraint violation** | Per-block modulation: 60 blocks × 2 × 3584 dims × 4 bytes ≈ 1.7 MB per concept. That's ~24x the size of a TI-style embedding (~70 KB). Also requires a DiT block-forward hook, meaning it's not a portable token tensor anymore — it's bound to the specific MMDiT architecture. Breaks the "drop this `.pt` in a folder and it just works" promise. |
+| **Why it's kept in the log** | The THEORY is still the cleanest solution. If the constraint ever relaxes (e.g., we accept "medium file" products for professional users), this is the direction with the highest ceiling. |
+| **Status** | NOT PURSUING — violates product contract. |
+
+### Test priority rationale (2026-04-21, revised)
+
+| Exp | Effort | Addresses | TI-tiny-file? | Priority |
+|---|---|---|---|---|
+| 30 | Zero — verify existing CFG-Tri code fires | Both | Yes | **1st** |
+| 31 | ~20 lines in attn1 patch | Both (+ Solution 2 for negative) | Yes | **2nd** |
+| 33 | 2x training compute, loss-only changes | **Both** via angular-stable `d` + CFG-Tri | **Yes** | **3rd — primary retrain direction** |
+| 32 | — | — | **No — LoRA** | Not pursuing |
+| 34 | — | — | **No — per-block params** | Not pursuing |
+
+**Sequencing:**
+1. **Exp 30 first (sanity).** If CFG-Tri's `cfg_fn` doesn't fire on Qwen-Image's sampler, the entire velocity-residual strategy is dead and we need to know before designing training experiments on top of it.
+2. **Exp 31 second (cheap test).** If softmax logit temperature gives a clean continuous knob with current embeddings, the strength half is solved at inference with no retraining. Combined with concept-on-both-rails for negative, you may have a full solution on existing embeddings.
+3. **Exp 33 third (the primary training direction).** Retrain with CFG-invariance + angular-stability loss terms. The output embedding is the same shape — still a tiny `.pt`. Strength emerges from angular stability + CFG-Tri inference wiring. Negative emerges from CFG-invariance. Both problems solved inside the product contract.
+
+**Key insight re-stated:** Exp 30 is the strength *mechanism* (velocity residual scaling). Exp 33 is what makes it *smooth* (angularly stable `d`). They're two halves of the same solution — one at inference, one at training. The tiny file is preserved throughout.
+
+---
+
 ### MMDiT Patch Point Investigation (2026-04-05)
 
 Comprehensive audit of ComfyUI model patch points for Qwen-Image/Flux:

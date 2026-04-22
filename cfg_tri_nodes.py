@@ -46,7 +46,12 @@ def _append_concept(conditioning: list, embedding: dict) -> list:
 
 
 def _make_cfg_tri_fn(text_only_cond, concept_scale: float):
-    """Build a sampler_cfg_function closure bound to the text-only cond."""
+    """Build a sampler_cfg_function closure bound to the text-only cond.
+
+    The closure carries a `call_count` attribute so tests (and Exp 30's
+    sanity check) can confirm the sampler hook actually fires on MMDiT
+    — if it doesn't, the whole velocity-residual strategy is dead.
+    """
 
     def cfg_tri(args):
         # ComfyUI passes predictions in x0/denoised space. Keys vary slightly
@@ -66,6 +71,13 @@ def _make_cfg_tri_fn(text_only_cond, concept_scale: float):
             model, [text_only_cond], x, timestep, model_options
         )
 
+        cfg_tri.call_count += 1
+        if cfg_tri.call_count == 1:
+            print(
+                f"[Kinamix CFG-Tri] cfg_fn fired (step 1): "
+                f"cfg={cond_scale:.2f}, concept_scale={concept_scale:.2f}"
+            )
+
         # Three-way combine — linear in x0 space.
         return (
             v_uncond
@@ -73,6 +85,7 @@ def _make_cfg_tri_fn(text_only_cond, concept_scale: float):
             + concept_scale * (v_full - v_text)
         )
 
+    cfg_tri.call_count = 0
     return cfg_tri
 
 
