@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [tool.setuptools]
-py-modules = ["nodes", "embedding", "scaling", "cfg_tri_nodes"]
+py-modules = ["nodes"]
 
 [tool.setuptools.packages.find]
 include = ["kef_guidance*"]

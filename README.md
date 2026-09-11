@@ -1,16 +1,14 @@
 # KEF for ComfyUI
 
 KEF provides a shared interface for loading concept embeddings, building a
-weighted stack, and planning prediction-space guidance. Existing Kinamix node
-class IDs remain available so saved legacy workflows can still load.
+weighted stack, and planning prediction-space guidance.
 
 **Release status:** this is the artifact-validation and guidance-planning
 foundation. The unified native sampler routes for Qwen Image, Krea 2,
 FLUX.2 Klein 9B, Z Image, and Anima are pending runtime and image qualification.
 The **KEF Embedding Guidance** node exposes the intended `GUIDER` interface but
 refuses unqualified routes before denoising. This release does not claim working
-unified image generation across those families. Legacy nodes retain their
-existing behavior and are not evidence that a unified adapter is qualified.
+unified image generation across those families.
 
 ## Install
 
@@ -99,13 +97,7 @@ Failures stop the node and log diagnostic events through Python logging under
 `kef.comfyui`. There is no external telemetry. Reports summarize metadata and
 hashes rather than dumping tensors or prompt text.
 
-## Legacy workflows and licensing
-
-Existing `Kinamix*` node identifiers and CFG-Tri mappings remain registered.
-Those nodes preserve their historical controls, experimental limitations, and
-conditioning/model-patch behavior. Unified prediction-space strengths are not
-numerically interchangeable with old token-strength sliders. Workflows are
-not silently rewritten.
+## Licensing
 
 The code is available under the [MIT License](LICENSE). Checkpoints,
 embeddings, and other third-party assets keep their own licenses; this project
