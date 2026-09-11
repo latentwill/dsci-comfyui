@@ -15,9 +15,257 @@ V2 Strength Strategies:
 """
 
 import copy
-import folder_paths
+import hashlib
+import importlib
+import json
+import logging
+import math
+from pathlib import Path
 
-from .embedding import apply_embedding, load_embedding
+
+class _LazyFolderPaths:
+    """Keep node discovery importable outside an installed ComfyUI runtime."""
+
+    def __getattr__(self, name):
+        try:
+            module = importlib.import_module("folder_paths")
+        except ModuleNotFoundError as exc:
+            if exc.name != "folder_paths":
+                raise
+            raise RuntimeError("This operation requires ComfyUI's folder_paths module.") from exc
+        return getattr(module, name)
+
+
+folder_paths = _LazyFolderPaths()
+
+
+def _local_module(name):
+    return importlib.import_module(f".{name}", __package__) if __package__ else importlib.import_module(name)
+
+
+def load_embedding(*args, **kwargs):
+    return _local_module("embedding").load_embedding(*args, **kwargs)
+
+
+def apply_embedding(*args, **kwargs):
+    return _local_module("embedding").apply_embedding(*args, **kwargs)
+
+
+_KEF_LOG = logging.getLogger("kef.comfyui")
+
+
+def _kef_operation(operation):
+    """Log validation failures without including tensor or prompt payloads."""
+    from functools import wraps
+
+    @wraps(operation)
+    def wrapped(*args, **kwargs):
+        try:
+            return operation(*args, **kwargs)
+        except Exception as exc:
+            code = getattr(exc, "code", "KEF_NODE_ERROR")
+            _KEF_LOG.error(json.dumps({"event": "node_error", "code": str(code),
+                                       "node": operation.__qualname__, "message": str(exc)}),
+                           exc_info=not isinstance(exc, (ValueError, RuntimeError)))
+            raise
+    return wrapped
+
+
+def _kef_files():
+    try:
+        files = folder_paths.get_filename_list("embeddings")
+    except RuntimeError:
+        files = []
+    return [name for name in files if Path(name).suffix.lower() in (".safetensors", ".pt", ".pth")] or ["none"]
+
+
+def _kef_path(embedding_file):
+    if not embedding_file or embedding_file == "none":
+        raise ValueError("KEF_ARTIFACT_INVALID: Place a KEF artifact in ComfyUI/models/embeddings and refresh the file list.")
+    path = folder_paths.get_full_path("embeddings", embedding_file)
+    if path is None or not Path(path).is_file():
+        raise ValueError(f"KEF_ARTIFACT_INVALID: Embedding file is missing: {Path(embedding_file).name}")
+    return path
+
+
+def _kef_report(value):
+    if hasattr(value, "report"):
+        value = value.report()
+    elif hasattr(value, "to_dict"):
+        value = value.to_dict()
+    return value if isinstance(value, str) else json.dumps(value, indent=2, default=str)
+
+
+def _check_global_conditioning(conditioning, label):
+    if not isinstance(conditioning, (list, tuple)) or not conditioning:
+        raise ValueError(f"KEF_CONDITIONING_MISMATCH: {label} must contain global model-native text conditioning.")
+    unsupported = {"area", "mask", "start_percent", "end_percent", "timestep_start", "timestep_end",
+                   "control", "gligen", "concat_latent_image", "concat_mask", "reference_latents",
+                   "reference_image", "hooks"}
+    for item in conditioning:
+        if not isinstance(item, (list, tuple)) or len(item) != 2 or not isinstance(item[1], dict):
+            raise ValueError(f"KEF_CONDITIONING_MISMATCH: {label} is not a ComfyUI CONDITIONING sequence.")
+        if len(getattr(item[0], "shape", ())) != 3:
+            raise ValueError(f"KEF_CONDITIONING_MISMATCH: {label} requires rank-3 text features.")
+        found = sorted(unsupported.intersection(item[1]))
+        if found:
+            raise ValueError(f"KEF_CONDITIONING_MISMATCH: {label} uses unsupported regional, scheduled, reference, or hook metadata: {', '.join(found)}.")
+    if len(conditioning) != 1:
+        raise ValueError(f"KEF_CONDITIONING_MISMATCH: {label} must have one global text conditioning entry; composed conditioning is not qualified.")
+
+
+def _check_guidance_conflicts(model):
+    options = getattr(model, "model_options", {}) or {}
+    if not isinstance(options, dict):
+        raise ValueError("KEF_GUIDANCE_CONFLICT: MODEL has an unsupported model_options contract.")
+    conflicts = [key for key in ("sampler_cfg_function", "sampler_pre_cfg_function", "sampler_post_cfg_function") if options.get(key)]
+    if conflicts:
+        raise ValueError("KEF_GUIDANCE_CONFLICT: Remove competing sampler guidance hooks: " + ", ".join(conflicts))
+
+
+def _guidance_controls():
+    return {
+        "text_cfg": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 30.0, "step": 0.1,
+                              "tooltip": "Positive text versus negative guidance. Distilled profiles require 1."}),
+        "mix_mode": (["Independent", "Style blend"], {"tooltip": "Independent: strengths multiply each concept effect. Style blend: strengths are relative shares; gain controls total effect."}),
+        "gain_mode": (["Auto", "Custom"], {"tooltip": "Auto resolves the model/profile policy. Custom uses concept_gain."}),
+        "concept_gain": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 30.0, "step": 0.05,
+                                  "tooltip": "Advanced: total prediction-space concept gain; used only in Custom mode."}),
+    }
+
+
+class KEFLoadEmbedding:
+    CATEGORY = "KEF/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("KEF_EMBEDDING", "STRING")
+    RETURN_NAMES = ("embedding", "metadata_report")
+    DESCRIPTION = "Load and validate a KEF artifact. Legacy files need explicit migration metadata when their native contract is unknown."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"embedding_file": (_kef_files(),)}}
+
+    @classmethod
+    def IS_CHANGED(cls, embedding_file):
+        digest = hashlib.sha256()
+        with open(_kef_path(embedding_file), "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    @_kef_operation
+    def execute(self, embedding_file):
+        artifact = _local_module("kef_guidance").load_artifact(_kef_path(embedding_file))
+        report = {"file": Path(artifact.source_name).name, "sha256": artifact.sha256,
+                  "shape": list(artifact.tokens.shape), "dtype": str(artifact.tokens.dtype),
+                  "metadata": artifact.metadata}
+        return artifact, _kef_report(report)
+
+
+class KEFEmbeddingStack:
+    CATEGORY = "KEF/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("KEF_EMBEDDING_STACK",)
+    RETURN_NAMES = ("stack",)
+    DESCRIPTION = "Chain stacks to add more slots. Every connected artifact is validated, including strength-zero slots."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        required = {}
+        optional = {"stack": ("KEF_EMBEDDING_STACK",)}
+        for slot in range(1, 5):
+            required[f"strength_{slot}"] = ("FLOAT", {"default": 1.0, "min": 0.0, "max": 4.0, "step": 0.05,
+                "tooltip": "Independent mode: effect multiplier. Style blend mode: relative share. Zero disables this slot's prediction."})
+            optional[f"embedding_{slot}"] = ("KEF_EMBEDDING",)
+        return {"required": required, "optional": optional}
+
+    @_kef_operation
+    def execute(self, strength_1=1.0, strength_2=1.0, strength_3=1.0, strength_4=1.0,
+                stack=None, embedding_1=None, embedding_2=None, embedding_3=None, embedding_4=None):
+        core = _local_module("kef_guidance")
+        if stack is not None and not isinstance(stack, core.GuidanceStack):
+            raise ValueError("KEF_ARTIFACT_INVALID: Incoming stack must come from KEF Embedding Stack.")
+        entries = list(stack.entries) if stack is not None else []
+        offset = max((entry.slot or index for index, entry in enumerate(entries, start=1)), default=0)
+        for slot, (artifact, strength) in enumerate(zip(
+            (embedding_1, embedding_2, embedding_3, embedding_4),
+            (strength_1, strength_2, strength_3, strength_4)), start=1):
+            if artifact is None:
+                continue
+            if not math.isfinite(float(strength)) or strength < 0:
+                raise ValueError(f"KEF_ARTIFACT_INVALID: Slot {slot} strength must be finite and nonnegative.")
+            if not isinstance(artifact, core.GuidanceArtifact):
+                raise ValueError(f"KEF_ARTIFACT_INVALID: Slot {slot} must come from Load KEF Embedding.")
+            entries.append(core.StackEntry(artifact, strength=float(strength), slot=offset + slot))
+        return (core.GuidanceStack(entries),)
+
+
+class KEFEmbeddingGuidance:
+    CATEGORY = "KEF/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("GUIDER", "STRING")
+    RETURN_NAMES = ("guider", "diagnostic_report")
+    DESCRIPTION = "Build prediction-space guidance for SamplerCustomAdvanced. Native model routes must be explicitly qualified; pending routes raise an actionable error."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"model": ("MODEL",), "positive": ("CONDITIONING",),
+                             "stack": ("KEF_EMBEDDING_STACK",), **_guidance_controls()},
+                "optional": {"negative": ("CONDITIONING",)}}
+
+    @_kef_operation
+    def execute(self, model, positive, stack, text_cfg=1.0, mix_mode="Independent",
+                gain_mode="Auto", concept_gain=1.0, negative=None):
+        core = _local_module("kef_guidance")
+        _check_global_conditioning(positive, "Positive")
+        if negative is not None:
+            _check_global_conditioning(negative, "Negative")
+        _check_guidance_conflicts(model)
+        identity = core.resolve_model_identity(model)
+        plan = core.plan_guidance(identity, stack, text_cfg=text_cfg, mix_mode=mix_mode,
+                                  gain_mode=gain_mode, concept_gain=concept_gain,
+                                  negative_connected=negative is not None, require_runtime=True)
+        factory = getattr(core, "create_guider", None)
+        if not callable(factory):
+            raise RuntimeError("KEF_RUNTIME_UNAVAILABLE: This release provides validated guidance planning but no qualified native ComfyUI GUIDER. Use KEF Model & Embedding Info to inspect compatibility; install a release with a qualified adapter before sampling.")
+        guider = factory(model=model, positive=positive, negative=negative, plan=plan)
+        return guider, _kef_report(plan)
+
+
+class KEFModelEmbeddingInfo:
+    CATEGORY = "KEF/Embeddings"
+    FUNCTION = "execute"
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("diagnostic_report",)
+    OUTPUT_NODE = True
+    DESCRIPTION = "Inspect identity, compatibility, strengths, gain, and predicted branch count without sampling. A successful plan does not qualify native sampling."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"model": ("MODEL",), **_guidance_controls()},
+                "optional": {"stack": ("KEF_EMBEDDING_STACK",), "positive": ("CONDITIONING",),
+                             "negative": ("CONDITIONING",)}}
+
+    @_kef_operation
+    def execute(self, model, text_cfg=1.0, mix_mode="Independent", gain_mode="Auto",
+                concept_gain=1.0, stack=None, positive=None, negative=None):
+        core = _local_module("kef_guidance")
+        if positive is not None:
+            _check_global_conditioning(positive, "Positive")
+        if negative is not None:
+            _check_global_conditioning(negative, "Negative")
+        _check_guidance_conflicts(model)
+        identity = core.resolve_model_identity(model)
+        plan = core.plan_guidance(identity, stack if stack is not None else core.GuidanceStack([]),
+                                  text_cfg=text_cfg, mix_mode=mix_mode, gain_mode=gain_mode,
+                                  concept_gain=concept_gain, negative_connected=negative is not None,
+                                  require_runtime=False)
+        report = _kef_report(plan) + "\n\nInspection only. Native sampler readiness is separate from a valid guidance plan."
+        if positive is None:
+            report += "\nPositive conditioning was not connected; its contract was not inspected."
+        else:
+            report += "\nOnly the global conditioning structure was inspected; native endpoint equivalence is not verified here."
+        return {"ui": {"text": [report]}, "result": (report,)}
 
 
 class KinamixLoadEmbedding:
@@ -844,4 +1092,3 @@ class KinamixActivationSteeringPatch:
         patched.set_model_attn1_output_patch(patch_fn)
 
         return (patched,)
-

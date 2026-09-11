@@ -1,1 +1,2 @@
 torch
+safetensors>=0.4

@@ -1,6 +1,10 @@
-"""ComfyUI custom nodes for Kinamix DSCI concept embeddings."""
+"""KEF ComfyUI nodes, with stable legacy Kinamix workflow identifiers."""
 
 from .nodes import (
+    KEFLoadEmbedding,
+    KEFEmbeddingStack,
+    KEFEmbeddingGuidance,
+    KEFModelEmbeddingInfo,
     KinamixLoadEmbedding,
     KinamixApplyEmbedding,
     KinamixApplyEmbeddingQwen,
@@ -25,6 +29,10 @@ from .cfg_tri_nodes import (
 )
 
 NODE_CLASS_MAPPINGS = {
+    "KEFLoadEmbedding": KEFLoadEmbedding,
+    "KEFEmbeddingStack": KEFEmbeddingStack,
+    "KEFEmbeddingGuidance": KEFEmbeddingGuidance,
+    "KEFModelEmbeddingInfo": KEFModelEmbeddingInfo,
     "KinamixLoadEmbedding": KinamixLoadEmbedding,
     "KinamixApplyEmbedding": KinamixApplyEmbedding,
     "KinamixApplyEmbeddingQwen": KinamixApplyEmbeddingQwen,
@@ -45,6 +53,10 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "KEFLoadEmbedding": "Load KEF Embedding",
+    "KEFEmbeddingStack": "KEF Embedding Stack",
+    "KEFEmbeddingGuidance": "KEF Embedding Guidance",
+    "KEFModelEmbeddingInfo": "KEF Model & Embedding Info",
     "KinamixLoadEmbedding": "Load Kinamix Embedding",
     "KinamixApplyEmbedding": "Apply Kinamix Embedding",
     "KinamixApplyEmbeddingQwen": "Apply Embedding Qwen",
