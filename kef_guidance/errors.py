@@ -1,4 +1,5 @@
 """Stable node errors and privacy-conscious local diagnostic events."""
+
 from __future__ import annotations
 
 import json
@@ -6,7 +7,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-PACKAGE_VERSION = "0.1.0"
+PACKAGE_VERSION = "0.2.0"
 logger = logging.getLogger("kef.comfyui")
 
 
@@ -22,35 +23,63 @@ class GuidanceError(ValueError):
         log_event(logging.ERROR, code, message, fix=fix, **context)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"code": self.code, "message": self.message, "fix": self.fix,
-                "context": _safe_context(self.context)}
+        return {
+            "code": self.code,
+            "message": self.message,
+            "fix": self.fix,
+            "context": _safe_context(self.context),
+        }
 
 
-_CONTEXT_KEYS = frozenset({
-    "run_id", "node_id", "slot", "source_name", "sha256", "family", "variant",
-    "expected", "actual", "field", "profile", "fix", "verification_status",
-})
+_CONTEXT_KEYS = frozenset(
+    {
+        "run_id",
+        "node_id",
+        "slot",
+        "source_name",
+        "sha256",
+        "family",
+        "variant",
+        "expected",
+        "actual",
+        "field",
+        "profile",
+        "fix",
+        "verification_status",
+    }
+)
 
 
 def _safe_context(context: dict[str, Any]) -> dict[str, Any]:
     """Never stringify arbitrary objects (which may contain tensor/prompt data)."""
+
     def scalar(value: Any) -> Any:
         if value is None or isinstance(value, (str, int, float, bool)):
             return value
         if isinstance(value, (tuple, list)):
             return [scalar(item) for item in value]
         return "<omitted>"
+
     return {key: scalar(value) for key, value in context.items() if key in _CONTEXT_KEYS}
 
 
-def log_event(level: int, code: str, message: str, *, exc_info: bool = False,
-              **context: Any) -> None:
-    event = {"timestamp": datetime.now(timezone.utc).isoformat(),
-             "severity": logging.getLevelName(level), "code": code,
-             "message": message, "package_version": PACKAGE_VERSION,
-             **_safe_context(context)}
-    logger.log(level, json.dumps(event, ensure_ascii=False), exc_info=exc_info,
-               extra={"kef_event": event})
+def log_event(
+    level: int, code: str, message: str, *, exc_info: bool = False, **context: Any
+) -> None:
+    event = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "severity": logging.getLevelName(level),
+        "code": code,
+        "message": message,
+        "package_version": PACKAGE_VERSION,
+        **_safe_context(context),
+    }
+    logger.log(
+        level,
+        json.dumps(event, ensure_ascii=False),
+        exc_info=exc_info,
+        extra={"kef_event": event},
+    )
 
 
 class RunDiagnostics:
@@ -68,5 +97,11 @@ class RunDiagnostics:
             return
         self._seen.add(key)
         self.warnings.append({"code": code, "message": message, **context})
-        log_event(logging.WARNING, code, message, run_id=self.run_id,
-                  node_id=self.node_id, **context)
+        log_event(
+            logging.WARNING,
+            code,
+            message,
+            run_id=self.run_id,
+            node_id=self.node_id,
+            **context,
+        )

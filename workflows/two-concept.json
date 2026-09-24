@@ -1,0 +1,314 @@
+{
+  "last_node_id": 5,
+  "last_link_id": 4,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "KEFLoadEmbedding",
+      "pos": [
+        40,
+        80
+      ],
+      "size": [
+        320,
+        125
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "embedding",
+          "type": "KEF_EMBEDDING",
+          "links": [
+            1
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "metadata_report",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KEFLoadEmbedding"
+      },
+      "widgets_values": [
+        "select-concept-1.safetensors"
+      ],
+      "title": "Choose concept 1"
+    },
+    {
+      "id": 2,
+      "type": "KEFLoadEmbedding",
+      "pos": [
+        40,
+        270
+      ],
+      "size": [
+        320,
+        125
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "embedding",
+          "type": "KEF_EMBEDDING",
+          "links": [
+            2
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "metadata_report",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KEFLoadEmbedding"
+      },
+      "widgets_values": [
+        "select-concept-2.safetensors"
+      ],
+      "title": "Choose concept 2"
+    },
+    {
+      "id": 3,
+      "type": "KEFEmbeddingStack",
+      "pos": [
+        420,
+        80
+      ],
+      "size": [
+        320,
+        270
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "stack",
+          "type": "KEF_EMBEDDING_STACK",
+          "link": null
+        },
+        {
+          "name": "embedding_1",
+          "type": "KEF_EMBEDDING",
+          "link": 1
+        },
+        {
+          "name": "embedding_2",
+          "type": "KEF_EMBEDDING",
+          "link": 2
+        },
+        {
+          "name": "embedding_3",
+          "type": "KEF_EMBEDDING",
+          "link": null
+        },
+        {
+          "name": "embedding_4",
+          "type": "KEF_EMBEDDING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "stack",
+          "type": "KEF_EMBEDDING_STACK",
+          "links": [
+            3
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KEFEmbeddingStack"
+      },
+      "widgets_values": [
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": 4,
+      "type": "KEFEmbeddingGuidance",
+      "pos": [
+        800,
+        80
+      ],
+      "size": [
+        340,
+        280
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": null
+        },
+        {
+          "name": "stack",
+          "type": "KEF_EMBEDDING_STACK",
+          "link": 3
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "guider",
+          "type": "GUIDER",
+          "links": [
+            4
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "diagnostic_report",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KEFEmbeddingGuidance"
+      },
+      "widgets_values": [
+        1,
+        "Independent",
+        "Auto",
+        1
+      ]
+    },
+    {
+      "id": 5,
+      "type": "SamplerCustomAdvanced",
+      "pos": [
+        1200,
+        80
+      ],
+      "size": [
+        315,
+        210
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "noise",
+          "type": "NOISE",
+          "link": null
+        },
+        {
+          "name": "guider",
+          "type": "GUIDER",
+          "link": 4
+        },
+        {
+          "name": "sampler",
+          "type": "SAMPLER",
+          "link": null
+        },
+        {
+          "name": "sigmas",
+          "type": "SIGMAS",
+          "link": null
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "LATENT",
+          "links": null,
+          "slot_index": 0
+        },
+        {
+          "name": "denoised_output",
+          "type": "LATENT",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SamplerCustomAdvanced"
+      },
+      "widgets_values": []
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      3,
+      1,
+      "KEF_EMBEDDING"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      2,
+      "KEF_EMBEDDING"
+    ],
+    [
+      3,
+      3,
+      0,
+      4,
+      2,
+      "KEF_EMBEDDING_STACK"
+    ],
+    [
+      4,
+      4,
+      0,
+      5,
+      1,
+      "GUIDER"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.85,
+      "offset": [
+        30,
+        90
+      ]
+    },
+    "kef_instructions": "Wiring fragment: select embedding files, connect native MODEL/positive to Guidance, connect native noise/sampler/sigmas/latent to SamplerCustomAdvanced, then decode/save. Keep CFG 1 and negative disconnected to start."
+  },
+  "version": 0.4
+}
