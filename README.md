@@ -76,7 +76,7 @@ P = N + c * (T - N) + g * sum(wi * (Ci - T))
 
 ## Supported Models & Paper Recipes
 
-Recipes matching Appendix I of *Beyond Words: Direct Semantic Context Injection
+Recipes matching Appendix H of *Beyond Words: Direct Semantic Context Injection
 for Modern Image Models* (`latentwill.com/dsci`):
 
 | Model | Doorway | Steps | CFG / Gain | Sampler / Schedule |
