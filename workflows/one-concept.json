@@ -1,0 +1,199 @@
+{
+  "last_node_id": 4,
+  "last_link_id": 3,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "DSCILoadEmbedding",
+      "pos": [
+        40,
+        80
+      ],
+      "size": [
+        320,
+        125
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "embedding",
+          "type": "DSCI_EMBEDDING",
+          "links": [
+            2
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "metadata_report",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "DSCILoadEmbedding"
+      },
+      "widgets_values": [
+        "select-concept-1.safetensors"
+      ],
+      "title": "Choose concept 1"
+    },
+    {
+      "id": 3,
+      "type": "DSCIEmbeddingGuidance",
+      "pos": [
+        800,
+        80
+      ],
+      "size": [
+        340,
+        280
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": null
+        },
+        {
+          "name": "stack",
+          "type": "DSCI_EMBEDDING,DSCI_EMBEDDING_STACK",
+          "link": 2
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "guider",
+          "type": "GUIDER",
+          "links": [
+            3
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "diagnostic_report",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "DSCIEmbeddingGuidance"
+      },
+      "widgets_values": [
+        1,
+        "Independent",
+        "Auto",
+        1,
+        1.0
+      ]
+    },
+    {
+      "id": 4,
+      "type": "SamplerCustomAdvanced",
+      "pos": [
+        1200,
+        80
+      ],
+      "size": [
+        315,
+        210
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "noise",
+          "type": "NOISE",
+          "link": null
+        },
+        {
+          "name": "guider",
+          "type": "GUIDER",
+          "link": 3
+        },
+        {
+          "name": "sampler",
+          "type": "SAMPLER",
+          "link": null
+        },
+        {
+          "name": "sigmas",
+          "type": "SIGMAS",
+          "link": null
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "LATENT",
+          "links": null,
+          "slot_index": 0
+        },
+        {
+          "name": "denoised_output",
+          "type": "LATENT",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SamplerCustomAdvanced"
+      },
+      "widgets_values": []
+    }
+  ],
+  "links": [
+    [
+      2,
+      1,
+      0,
+      3,
+      2,
+      "DSCI_EMBEDDING"
+    ],
+    [
+      3,
+      3,
+      0,
+      4,
+      1,
+      "GUIDER"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.85,
+      "offset": [
+        30,
+        90
+      ]
+    },
+    "dsci_instructions": "Wiring fragment: connect Load directly to Guidance stack input, supply native MODEL/positive and noise/sampler/sigmas/latent, then decode/save. Direct embedding is full strength; Custom concept_gain controls fade."
+  },
+  "version": 0.4
+}

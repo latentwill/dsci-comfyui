@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dsci-comfyui"
+version = "1.0.0"
+description = "Direct Semantic Context Injection (DSCI) nodes for ComfyUI across Qwen Image, Qwen Image 2.1, Krea 2, FLUX.2 Klein 9B, Z Image, and Anima"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.6",
+    "safetensors>=0.4",
+    "numpy>=1.26",
+]
+
+[tool.setuptools]
+py-modules = []
+
+[project.urls]
+Homepage = "https://latentwill.com/dsci"
+Repository = "https://github.com/latentwill/dsci-comfyui"
+Issues = "https://github.com/latentwill/dsci-comfyui/issues"
+
+[project.optional-dependencies]
+test = ["pytest>=8", "ruff>=0.9", "build>=1"]
+
+[tool.setuptools.packages.find]
+include = ["dsci_guidance*", "kef_guidance*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "--import-mode=importlib"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/integration/*.py" = ["E402"]
